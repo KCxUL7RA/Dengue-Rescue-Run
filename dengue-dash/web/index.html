@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Dengue Dash</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1426;overflow:hidden;overscroll-behavior:none}
+body{display:flex;align-items:center;justify-content:center;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;font-family:Arial,Helvetica,sans-serif}
+canvas{display:block;touch-action:none;image-rendering:auto}
+#rot{display:none;position:fixed;top:0;left:0;right:0;padding:6px 10px;background:#f0be46;color:#142849;font-size:13px;text-align:center;z-index:2;pointer-events:none}
+@media (orientation:portrait){#rot{display:block}}
+</style></head><body>
+<div id="rot">Rotate your phone sideways for a bigger game</div>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+const W=960,H=540,LANES=3,LANE_TOP=170,LANE_H=105,PLAYER_X=380,PPU=11;
+const DAY_LENGTHS=[10,10,15,15,20],BASE_SPEED=10,MOSQUITO_SPEED=10,START_GAP=28,CORRECT_BOOST=1.5,WRONG_PENALTY=1.5;
+const MIN_SPEED=3,MAX_SPEED=20,STUMBLE_TIME=0.8,STUMBLE_FACTOR=0.5;
+const GATE_TIME=4,GATE_MIN_DIST=30,GATE_EARLIEST=2,GATE_CLEAR=7,CAPTION_TIME=2.5;
+const NAVY=[20,40,75],TEXT=[25,35,60],DIM=[95,105,125],GOOD=[44,140,80],BAD=[200,55,50],AMBER=[240,190,70],WHITE=[255,255,255];
+const F={h:"bold 48px Arial,Helvetica,sans-serif",b:"bold 24px Arial,Helvetica,sans-serif",m:"20px Arial,Helvetica,sans-serif",s:"17px Arial,Helvetica,sans-serif",g:"bold 16px Arial,Helvetica,sans-serif"};
+const PHASES=["Fever phase","Fever phase","Fever phase","Fever drops: critical phase may begin","Critical phase: warning signs"];
+// options: [sign text, is_correct, caption]
+const DECISIONS=[
+{topic:"Seeking care",day:1,at:.6,title:"Day 1: High fever and a pounding headache",options:[
+ ["Clinic: see a doctor",true,"Right call! A doctor can test for dengue."],
+ ["Herbal stall: papaya leaf",false,"Papaya leaf is not a proven dengue cure."],
+ ["Ignore it, keep going",false,"Ignoring a high fever delays care."]]},
+{topic:"Rest",day:2,at:.6,title:"Day 2: Ali feels weak, but there is a class at uni",options:[
+ ["Home: rest and fluids",true,"Rest and fluids help Ali recover."],
+ ["Uni: go to class",false,"Pushing through slows recovery."],
+ ["Gym: sweat it out",false,"You can't sweat out dengue."]]},
+{topic:"Bite prevention",day:3,at:.55,title:"Day 3: Mosquitoes are buzzing around the house",options:[
+ ["Cover up + repellent",true,"Covered skin means fewer bites."],
+ ["Shorts and bare feet",false,"Bare skin is an open invitation."],
+ ["Open doors, no screens",false,"Open doors let mosquitoes in."]]},
+{topic:"Fever drops",day:4,at:.55,title:"Day 4: The fever is gone and Ali feels great!",options:[
+ ["Rest, fluids, doctor check",true,"Smart! The danger isn't over yet."],
+ ["Back to normal life",false,"Feeling better can be misleading."],
+ ["Skip the blood test",false,"Skipping checks hides danger."]]},
+{topic:"Warning signs",day:5,at:.35,title:"Day 5: Severe stomach pain and repeated vomiting",options:[
+ ["Hospital, right now",true,"Yes! Warning signs need urgent care."],
+ ["Ibuprofen and wait",false,"Ibuprofen raises bleeding risk."],
+ ["Sleep it off",false,"Warning signs can't wait till morning."]]},
+{topic:"Prevention",day:5,at:.75,title:"Day 5: Water has collected in flower pots outside",options:[
+ ["Empty and scrub pots",true,"Breeding site destroyed!"],
+ ["Ignore it",false,"Standing water breeds mosquitoes."],
+ ["Just spray the air",false,"Spray misses the eggs in the water."]]}
+];
+
+// ------------------------------------------------------------------ utils
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const rnd=(a,b)=>a+Math.random()*(b-a);
+function seeded(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const css=(c,a=1)=>`rgba(${c[0]|0},${c[1]|0},${c[2]|0},${a})`;
+const cv=document.getElementById("c"),ctx=cv.getContext("2d");
+let X=ctx;
+function mk(w,h){const c=document.createElement("canvas");c.width=w;c.height=h;return[c,c.getContext("2d")]}
+function rr(x,y,w,h,r,fill,stroke,lw=2,c=X){r=Math.max(0,Math.min(r,w/2,h/2));c.beginPath();c.moveTo(x+r,y);c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r);c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r);c.closePath();
+ if(fill){c.fillStyle=fill;c.fill()}if(stroke){c.strokeStyle=stroke;c.lineWidth=lw;c.stroke()}}
+function ell(x,y,w,h,fill,stroke,lw=1,c=X){c.beginPath();c.ellipse(x+w/2,y+h/2,Math.max(.1,w/2),Math.max(.1,h/2),0,0,7);if(fill){c.fillStyle=fill;c.fill()}if(stroke){c.strokeStyle=stroke;c.lineWidth=lw;c.stroke()}}
+function circ(x,y,r,fill,c=X){c.beginPath();c.arc(x,y,Math.max(.1,r),0,7);c.fillStyle=fill;c.fill()}
+function ln(x1,y1,x2,y2,col,w,c=X){c.beginPath();c.moveTo(x1,y1);c.lineTo(x2,y2);c.strokeStyle=col;c.lineWidth=Math.max(1,w);c.stroke()}
+function rect(x,y,w,h,col,c=X){c.fillStyle=col;c.fillRect(x,y,w,h)}
+function text(msg,x,y,font,col=TEXT,center=false){X.font=font;X.textAlign=center?"center":"left";X.textBaseline=center?"middle":"top";X.fillStyle=css(col);X.fillText(msg,x,y)}
+function wrap(txt,font,width){X.font=font;const out=[];let line="";for(const w of txt.split(" ")){const t=(line+" "+w).trim();if(X.measureText(t).width<=width||!line)line=t;else{out.push(line);line=w}}out.push(line);return out}
+function shadow(cx,cy,w,h,a=70){ell(cx-w/2,cy-h/2,w,h,`rgba(0,0,0,${a/255})`)}
+function tick(cx,cy,r,col){X.beginPath();X.moveTo(cx-r,cy);X.lineTo(cx-r*.3,cy+r*.7);X.lineTo(cx+r,cy-r*.7);X.strokeStyle=css(col);X.lineWidth=5;X.stroke()}
+function cross(cx,cy,r,col){ln(cx-r,cy-r,cx+r,cy+r,css(col),5);ln(cx-r,cy+r,cx+r,cy-r,css(col),5)}
+const laneY=v=>LANE_TOP+(v+.5)*LANE_H,scaleOf=v=>.9+.12*v,feetY=v=>laneY(v)+30;
+
+// ------------------------------------------------------------------ game logic
+class Game{
+ constructor(){this.state="title";this.reset()}
+ reset(){Object.assign(this,{day:0,day_t:0,total_t:0,pos:START_GAP,mpos:0,boost:0,stumble_t:0,lane:1,lane_vis:1,m_lane_vis:1,obstacles:[],hits:0,history:[],gates:[],active:null,caption:null,caption_t:0,gate_events:0,banner_t:2});
+  this.next_spawn=this.pos+25;this.queue=this.qFor(0)}
+ start(){this.reset();this.state="run"}
+ qFor(d){return DECISIONS.filter(x=>x.day===d+1).sort((a,b)=>a.at-b.at)}
+ get gap(){return this.pos-this.mpos}
+ get base_speed(){return clamp(BASE_SPEED+this.boost,MIN_SPEED,MAX_SPEED)}
+ get speed(){return this.base_speed*(this.stumble_t>0?STUMBLE_FACTOR:1)}
+ move(s){if(this.state==="run")this.lane=clamp(this.lane+s,0,LANES-1)}
+ nextDay(){this.day++;if(this.day>=DAY_LENGTHS.length){this.state="won";return}this.day_t=0;this.queue=this.qFor(this.day);this.banner_t=2;this.state="run"}
+ update(dt){
+  this.lane_vis+=(this.lane-this.lane_vis)*Math.min(1,dt*14);
+  this.m_lane_vis+=(this.lane-this.m_lane_vis)*Math.min(1,dt*3);
+  if(this.state!=="run")return;
+  this.total_t+=dt;this.day_t+=dt;
+  this.banner_t=Math.max(0,this.banner_t-dt);this.caption_t=Math.max(0,this.caption_t-dt);this.stumble_t=Math.max(0,this.stumble_t-dt);
+  this.pos+=this.speed*dt;this.mpos+=MOSQUITO_SPEED*dt;
+  this.spawnGate();this.doObstacles();
+  if(this.active&&this.pos>=this.active.x)this.passGate();
+  this.gates=this.gates.filter(g=>g.x>this.pos-15);
+  if(this.gap<=0){this.state="lost";return}
+  if(this.day_t>=DAY_LENGTHS[this.day]&&!this.queue.length&&!this.active)this.nextDay();
+ }
+ spawnGate(){
+  if(this.active||!this.queue.length)return;
+  const d=this.queue[0];
+  if(this.day_t<Math.max(GATE_EARLIEST,d.at*DAY_LENGTHS[this.day]-GATE_TIME))return;
+  this.queue.shift();
+  const x=this.pos+Math.max(GATE_MIN_DIST,this.base_speed*GATE_TIME);
+  const lanes=d.options.slice();for(let i=lanes.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[lanes[i],lanes[j]]=[lanes[j],lanes[i]]}
+  const gate={d,x,lanes,chosen:null};this.gates.push(gate);this.active=gate;
+  this.obstacles=this.obstacles.filter(o=>Math.abs(o.x-x)>=GATE_CLEAR);
+ }
+ passGate(){
+  const gate=this.active;this.active=null;
+  const [sign,ok,cap]=gate.lanes[this.lane];gate.chosen=this.lane;
+  this.boost+=ok?CORRECT_BOOST:-WRONG_PENALTY;
+  this.history.push({day:gate.d.day,topic:gate.d.topic,choice:sign,correct:ok});
+  this.caption=[ok,cap];this.caption_t=CAPTION_TIME;this.gate_events++;
+ }
+ doObstacles(){
+  while(this.next_spawn<this.pos+55){
+   const x=this.next_spawn;
+   if(!(this.active&&Math.abs(x-this.active.x)<GATE_CLEAR))this.obstacles.push({x,lane:Math.floor(Math.random()*LANES)});
+   this.next_spawn+=rnd(6,11);
+  }
+  this.obstacles=this.obstacles.filter(o=>{
+   if(o.x<this.pos-12)return false;
+   if(o.lane===this.lane&&Math.abs(o.x-this.pos)<2){this.stumble_t=STUMBLE_TIME;this.hits++;return false}
+   return true;
+  });
+ }
+}
+
+// ------------------------------------------------------------------ assets
+const A={};
+function buildAssets(){
+ const r=seeded(7),R=(a,b)=>a+Math.floor(r()*(b-a+1));
+ let [c,x]=mk(W,170);
+ const gr=x.createLinearGradient(0,0,0,170);gr.addColorStop(0,"rgb(110,172,232)");gr.addColorStop(1,"rgb(205,232,248)");x.fillStyle=gr;x.fillRect(0,0,W,170);A.sky=c;
+ A.clouds=Array.from({length:5},()=>[R(0,W),R(15,80),R(70,130)]);
+ [c,x]=mk(W,90);let px=0;
+ while(px<W){let bw=R(40,90);const bh=R(30,80);bw=Math.min(bw,W-px);rect(px,90-bh,bw,bh,"rgb(150,172,200)",x);
+  for(let wy=90-bh+6;wy<84;wy+=12)for(let wx=px+6;wx<px+bw-8;wx+=14)rect(wx,wy,6,6,"rgb(185,205,225)",x);px+=bw}
+ A.skyline=c;
+ [c,x]=mk(1200,120);
+ const pal=[[233,214,180],[214,180,160],[190,205,215],[235,225,200],[205,190,170]].map(a=>css(a)),roofs=[[150,75,60],[110,90,100],[90,110,130]].map(a=>css(a));
+ px=0;
+ while(px<1030){const hw=R(150,200),hh=R(62,90),wall=pal[R(0,4)],roof=roofs[R(0,2)],top=120-hh;
+  rect(px,top,hw,hh,wall,x);
+  if(r()<.6){x.beginPath();x.moveTo(px-8,top);x.lineTo(px+hw/2,top-30);x.lineTo(px+hw+8,top);x.fillStyle=roof;x.fill()}else rect(px-5,top-8,hw+10,10,roof,x);
+  for(const wx of[px+20,px+hw-50]){rect(wx,top+14,30,26,"rgb(120,160,190)",x);x.strokeStyle="rgb(70,70,80)";x.lineWidth=2;x.strokeRect(wx+1,top+15,28,24)}
+  rect(px+hw/2-11,80,22,40,"rgb(110,80,60)",x);rect(px,108,hw,3,"rgb(90,95,105)",x);
+  px+=hw;
+  if(r()<.7){rect(px+14,80,8,40,"rgb(100,70,50)",x);for(const[dx,dy,rad]of[[18,70,26],[4,82,18],[32,82,18]])circ(px+dx,dy,rad,"rgb(60,130,70)",x);px+=50}
+ }
+ A.houses=c;
+ [c,x]=mk(W,H-140);
+ rect(0,0,W,H-140,"rgb(72,76,84)",x);rect(0,0,W,30,"rgb(196,190,178)",x);rect(0,24,W,6,"rgb(150,146,138)",x);
+ const bot=LANE_TOP+3*LANE_H-140;
+ rect(0,bot,W,6,"rgb(150,146,138)",x);rect(0,bot+6,W,H,"rgb(196,190,178)",x);
+ for(let i=0;i<2500;i++){const g=R(55,100);rect(R(0,W-1),R(30,bot),1,1,`rgb(${g},${g+3},${g+10})`,x)}
+ for(let i=0;i<W;i+=90)ln(i,2,i,24,"rgb(178,172,160)",1,x);
+ A.road=c;
+ const[v,vx]=mk(W,H),[rd,rx]=mk(W,H);
+ for(let i=0;i<60;i++){const a=.43*Math.pow(1-i/60,2);
+  vx.strokeStyle=`rgba(0,0,0,${a})`;vx.lineWidth=1;vx.strokeRect(i+.5,i+.5,W-2*i-1,H-2*i-1);
+  rx.strokeStyle=`rgba(210,0,0,${Math.min(1,a*2)})`;rx.lineWidth=1;rx.strokeRect(i+.5,i+.5,W-2*i-1,H-2*i-1)}
+ A.vig=v;A.red=rd;
+}
+
+// ------------------------------------------------------------------ effects
+const fx={p:[],shake:0,last_hits:0,dust:0,last_state:"title",rings:[],last_gates:0,
+ burst(x,y,n,c,up){for(let i=0;i<n;i++)this.p.push({x,y,vx:rnd(-90,90),vy:rnd(-up,-up/3),life:rnd(.3,.6),r:rnd(2,5),c})},
+ update(dt,g){
+  if(g.state==="title"||g.gate_events<this.last_gates){this.last_gates=g.gate_events;this.rings=[]}
+  if(g.hits>this.last_hits){this.shake=.3;this.burst(PLAYER_X,feetY(g.lane_vis),18,[120,190,235],260)}
+  this.last_hits=g.hits;
+  if(g.gate_events>this.last_gates){
+   const ok=g.history[g.history.length-1].correct,cy=feetY(g.lane_vis)-60*scaleOf(g.lane_vis);
+   if(ok){for(const col of[[90,220,120],[255,215,80]])this.burst(PLAYER_X,cy,22,col,320);this.rings.push({x:PLAYER_X,y:cy,r:20,life:.6,c:GOOD})}
+   else{this.burst(PLAYER_X,cy,26,[210,70,60],200);this.rings.push({x:PLAYER_X,y:cy,r:20,life:.5,c:BAD});this.shake=.35}
+  }
+  this.last_gates=g.gate_events;
+  if(g.state==="lost"&&this.last_state!=="lost")this.shake=.5;
+  this.last_state=g.state;
+  if(g.state==="run"){this.dust-=dt;if(this.dust<=0){this.dust=.05;this.p.push({x:PLAYER_X-12,y:feetY(g.lane_vis),vx:-g.speed*9,vy:rnd(-25,-5),life:.5,r:rnd(3,6),c:[190,178,150]})}}
+  this.shake=Math.max(0,this.shake-dt);
+  for(const q of this.p){q.x+=q.vx*dt;q.y+=q.vy*dt;if(q.c[2]>200)q.vy+=500*dt;q.life-=dt}
+  this.p=this.p.filter(q=>q.life>0);
+  for(const r of this.rings){r.r+=260*dt;r.life-=dt}
+  this.rings=this.rings.filter(r=>r.life>0);
+ },
+ offset(){return this.shake<=0?[0,0]:[Math.round(rnd(-6,6)),Math.round(rnd(-4,4))]},
+ draw(){
+  for(const q of this.p)circ(q.x,q.y,Math.max(1,Math.floor(q.r*Math.min(1,q.life*3))),css(q.c));
+  for(const r of this.rings){X.beginPath();X.arc(r.x,r.y,r.r,0,7);X.strokeStyle=css(r.c);X.lineWidth=Math.max(1,Math.floor(8*r.life));X.stroke()}
+ }};
+
+// ------------------------------------------------------------------ sprites
+function drawPuddle(x,y,s,now){
+ const w=78*s,h=26*s;shadow(x,y+3*s,w+10,h+6,50);
+ ell(x-w/2,y-h/2,w,h,"rgb(52,104,130)");ell(x-w/2+4,y-h/2+3,w-8,h-6,"rgb(88,160,190)");
+ ell(x-w/4,y-h/4,w/3,h/5,"rgb(200,232,248)");
+ for(let k=0;k<2;k++){const q=(now*.6+k*.5)%1;ell(x+6*s-q*22*s,y-q*7*s,q*44*s,q*14*s,null,"rgb(170,215,235)",1)}
+}
+function drawGate(x,fy,s,label,look){
+ const sw=176*s,sh=50*s,top=fy-104*s;
+ const[fill,ink,edge]={open:[[250,244,226],TEXT,NAVY],right:[GOOD,WHITE,[25,90,50]],wrong:[BAD,WHITE,[120,30,30]],faded:[[205,205,200],DIM,[150,150,150]]}[look];
+ shadow(x-80*s,fy+2,22*s,7*s,60);shadow(x+80*s,fy+2,22*s,7*s,60);
+ for(const px of[x-80*s,x+80*s]){rect(px-4*s,top+sh-4,8*s,fy-top-sh+4,"rgb(115,85,60)");circ(px,top+sh,Math.max(2,5*s),css(edge))}
+ rr(x-sw/2,top,sw,sh,8*s,css(fill),css(edge),2);
+ const ls=wrap(label,F.g,sw-14).slice(0,2),lh=19,y0=top+sh/2-lh*ls.length/2+lh/2;
+ ls.forEach((t,i)=>text(t,x,y0+i*lh,F.g,ink,true));
+}
+function drawAli(x,fy,t,s,stumble){
+ shadow(x,fy+2,60*s,14*s,80);
+ const hip=[x,fy-46*s],skin="rgb(241,194,125)",trouser="rgb(38,48,80)",shirt="rgb(70,130,210)",lean=stumble?8*s:0;
+ for(const ph of[0,Math.PI]){const p=t*14+ph,foot=[x+Math.sin(p)*24*s+lean,fy-Math.max(0,Math.cos(p))*15*s],knee=[(hip[0]+foot[0])/2+9*s,(hip[1]+foot[1])/2-3*s];
+  ln(hip[0],hip[1],knee[0],knee[1],trouser,10*s);ln(knee[0],knee[1],foot[0],foot[1],trouser,9*s);ell(foot[0]-8*s,foot[1]-5*s,22*s,10*s,"rgb(245,245,245)")}
+ rr(x-27*s+lean,fy-98*s,17*s,34*s,6*s,"rgb(190,60,55)");
+ rr(x-15*s+lean,fy-98*s,30*s,56*s,9*s,shirt);rr(x-15*s+lean,fy-98*s,12*s,56*s,9*s,"rgb(110,165,235)");
+ const sh=[x+lean,fy-90*s];
+ for(const ph of[Math.PI,0]){const p=t*14+ph,el=[sh[0]+Math.sin(p)*10*s+6*s,sh[1]+18*s],hand=[sh[0]+Math.sin(p)*20*s+10*s,sh[1]+32*s-Math.abs(Math.cos(p))*6*s];
+  ln(sh[0],sh[1],el[0],el[1],shirt,8*s);ln(el[0],el[1],hand[0],hand[1],skin,6*s)}
+ const hd=[x+3*s+lean*1.5,fy-114*s];
+ circ(hd[0],hd[1],15*s,skin);
+ X.beginPath();X.ellipse(hd[0],hd[1]-4*s,17*s,15*s,0,-3.1,-.1);X.strokeStyle="rgb(28,28,30)";X.lineWidth=8*s;X.stroke();
+ circ(hd[0]+6*s,hd[1]-2*s,Math.max(2,2.5*s),"rgb(30,30,30)");
+ ln(hd[0]+3*s,hd[1]+7*s,hd[0]+10*s,hd[1]+7*s,"rgb(140,70,60)",2);
+ circ(hd[0]+15*s,hd[1]-10*s,Math.max(2,3*s),"rgb(150,205,245)");
+}
+function drawMosquito(x,fy,now,s,close){
+ const y=fy-70*s+Math.sin(now*6)*5*s;
+ shadow(x,fy+2,54*s,12*s,70);
+ if(close)ell(x-80,y-60,160,120,"rgba(220,40,40,.24)");
+ const flap=Math.abs(Math.sin(now*34));
+ for(const dx of[0,28]){const h=(16+20*flap)*s;ell(x-25+dx,y-8-h,46*s,h,"rgba(190,225,250,.59)","rgba(90,120,150,.78)",1)}
+ for(const dx of[-18,-4,12])ln(x+dx*s,y+8*s,x+dx*s-8*s,y+30*s,"rgb(30,30,34)",2);
+ ell(x-34*s,y-10*s,52*s,22*s,"rgb(35,35,40)");ell(x+8*s,y-12*s,28*s,24*s,"rgb(35,35,40)");
+ for(const dx of[-24,-12,0])ln(x+dx*s,y-8*s,x+dx*s,y+9*s,"rgb(235,235,235)",3);
+ circ(x+38*s,y,9*s,"rgb(35,35,40)");circ(x+41*s,y-2*s,Math.max(2,3.5*s),"rgb(210,40,40)");
+ ln(x+45*s,y+3*s,x+68*s,y+10*s,"rgb(35,35,40)",3);
+}
+function gateLook(g,lane){if(g.chosen===null)return"open";if(g.lanes[lane][1])return"right";return lane===g.chosen?"wrong":"faded"}
+
+// ------------------------------------------------------------------ drawing
+function drawWorld(g,now){
+ X.drawImage(A.sky,0,0);
+ circ(830,70,34,"rgb(255,246,210)");
+ for(const[cx,cy,cw]of A.clouds){const x=(cx+now*8)%(W+300)-150;
+  for(const[dx,dy,k]of[[0,0,1],[cw*.35,-8,.8],[cw*.7,2,.9]])ell(x+dx,cy+dy,cw*k,30*k,"#fff")}
+ let off=(g.pos*PPU*.08)%W;X.drawImage(A.skyline,-off,45);X.drawImage(A.skyline,W-off,45);
+ off=(g.pos*PPU*.35)%1200;X.drawImage(A.houses,-off,20);X.drawImage(A.houses,1200-off,20);
+ X.drawImage(A.road,0,140);
+ off=(g.pos*PPU)%90;
+ for(let i=1;i<LANES;i++){const y=LANE_TOP+i*LANE_H;for(let x=-90;x<W+90;x+=90)rr(x-off,y-2,46,4,2,"rgb(236,232,215)")}
+ const items=g.obstacles.map(o=>[o.lane,0,"o",o]);
+ for(const gt of g.gates)for(let l=0;l<LANES;l++)items.push([l,1,"g",[gt,l]]);
+ items.push([g.lane_vis,2,"a"],[g.m_lane_vis,3,"m"]);
+ items.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+ for(const[v,,k,o]of items){const s=scaleOf(v);
+  if(k==="o"){const ox=PLAYER_X+(o.x-g.pos)*PPU;if(ox>-80&&ox<W+80)drawPuddle(ox,feetY(v)+2,s,now)}
+  else if(k==="g"){const[gt,l]=o,gx=PLAYER_X+(gt.x-g.pos)*PPU;if(gx>-120&&gx<W+120)drawGate(gx,feetY(v),s,gt.lanes[l][0],gateLook(gt,l))}
+  else if(k==="a")drawAli(PLAYER_X,feetY(v),g.state!=="title"?now:0,s,g.stumble_t>0);
+  else drawMosquito(Math.max(60,PLAYER_X-g.gap*PPU),feetY(v),now,s,g.gap<10);
+ }
+ fx.draw();
+ X.drawImage(A.vig,0,0);
+ if(g.state==="run"&&g.gap<14){const k=(14-g.gap)/14*(.65+.35*Math.sin(now*9));X.globalAlpha=clamp(k,0,1);X.drawImage(A.red,0,0);X.globalAlpha=1}
+}
+let touch=false;
+function drawHud(g,now){
+ const day=Math.min(g.day,DAY_LENGTHS.length-1),panel=[14,28,55];
+ rr(14,14,500,94,14,css(panel,.84));
+ for(let i=0;i<5;i++){const done=i<g.day,cur=i===day&&g.state!=="won",x=26+i*50;
+  rr(x,24,44,26,8,css(done?GOOD:cur?AMBER:[60,78,112]));text("D"+(i+1),x+22,37,F.s,cur?NAVY:WHITE,true)}
+ text(PHASES[day],26,56,F.s,[215,225,242]);
+ rr(26,84,240,9,5,"rgb(60,78,112)");rr(26,84,Math.max(0,240*Math.min(1,g.day_t/DAY_LENGTHS[day])),9,5,css(AMBER));
+ [["Ali",g.speed,[90,200,120]],["Mosquito",MOSQUITO_SPEED,[230,90,80]]].forEach(([n,val,col],i)=>{
+  const y=28+i*30;text(`${n} ${val.toFixed(1)}`,290,y-2,F.s,[225,232,245]);
+  rr(412,y+2,88,10,5,"rgb(60,78,112)");rr(412,y+2,Math.max(0,88*Math.min(1,val/MAX_SPEED)),10,5,css(col))});
+ rr(530,14,416,94,14,css(panel,.84));
+ text("THE CHASE",546,22,F.s,[215,225,242]);text(`Distance: ${Math.max(0,g.gap).toFixed(1)} m`,790,22,F.s,WHITE);
+ const x0=566,x1=915,ty=78;
+ ln(x0,ty,x1,ty,"rgb(90,110,150)",6);
+ const ratio=clamp(g.gap/60,0,1),col=g.gap<10?BAD:g.gap<22?AMBER:[90,200,120],mx=x1-ratio*(x1-x0);
+ ln(mx,ty,x1,ty,css(col),6);
+ ell(mx-14,ty-22,28,14,"rgb(35,35,40)");ell(mx-9,ty-32-3*Math.sin(now*30),18,9,"rgb(190,225,250)");
+ circ(x1,ty-20,9,"rgb(241,194,125)");rr(x1-8,ty-11,16,12,4,"rgb(70,130,210)");
+ if(g.state==="run"){
+  if(g.caption_t>0){const[ok,msg]=g.caption,fade=Math.min(1,g.caption_t/.4),sign=ok?`+${CORRECT_BOOST}`:`-${WRONG_PENALTY}`;
+   rr(14,114,W-28,36,12,css(ok?GOOD:BAD,.92*fade));
+   text(`${msg}   Speed ${sign}`,W/2,132,F.b,WHITE,true);
+   if(g.caption_t>CAPTION_TIME-1.2)text(sign,PLAYER_X,feetY(g.lane_vis)-150*scaleOf(g.lane_vis)-(CAPTION_TIME-g.caption_t)*40,F.h,ok?GOOD:BAD,true);
+  }else if(g.active){const p=.5+.5*Math.sin(now*6);
+   rr(14,114,W-28,36,12,css(panel,.88),css([200+40*p,150+40*p,60]),2);
+   text(g.active.d.title,30,123,F.b,WHITE);text(touch?"Tap a lane!":"Pick a lane!",W-130,124,F.s,AMBER);
+  }
+  if(g.banner_t>0){text(`DAY ${g.day+1}`,W/2,230,F.h,WHITE,true);text(PHASES[g.day],W/2,280,F.b,[255,240,200],true)}
+ }
+ text(touch?"Swipe up/down or tap a lane to move. Run through a gate to choose.":"UP / DOWN (or W / S): change lane.  Run through a gate to choose.",20,H-30,F.s,NAVY);
+}
+function drawOverlays(g){
+ if(g.state!=="run")rect(0,0,W,H,"rgba(8,16,34,.65)");
+ if(g.state==="title"){
+  rr(120,110,720,320,18,"#fff",css(NAVY),2);
+  text("DENGUE DASH",W/2,165,F.h,NAVY,true);
+  wrap("Ali has dengue and a mosquito is chasing him! Survive 5 days and dodge stagnant water. Health decisions appear as gates on the road: run through the right one. Right choices make Ali faster, wrong ones slow him down.",F.m,650).forEach((t,i)=>text(t,155,205+i*28,F.m,TEXT));
+  text(touch?"Tap to start":"Tap or press SPACE to start",W/2,395,F.b,GOOD,true);
+ }else if(g.state==="won"||g.state==="lost"){
+  const won=g.state==="won",c=won?GOOD:BAD;
+  rr(110,50,740,440,18,"#fff",css(c),2);
+  text(won?"ALI ESCAPED!":"BITTEN!",W/2,100,F.h,c,true);
+  const msg=won?"Ali survived all 5 days. Smart choices kept him ahead of the mosquito.":"The mosquito caught up with Ali. Better decisions would have kept him faster.";
+  wrap(msg,F.m,660).forEach((t,i)=>text(t,150,128+i*26,F.m,TEXT));
+  text(`Correct decisions: ${g.history.filter(e=>e.correct).length} / ${DECISIONS.length}     Puddles hit: ${g.hits}`,150,184,F.s,DIM);
+  DECISIONS.forEach((d,i)=>{const y=228+i*36,e=g.history[i];
+   if(e){(e.correct?tick:cross)(170,y+11,8,e.correct?GOOD:BAD)}
+   text(`Day ${d.day}: ${d.topic}${e?": "+e.choice:" (not reached)"}`,200,y,F.m,e?TEXT:DIM)});
+  text("Tap or press R to play again",W/2,462,F.b,NAVY,true);
+ }
+}
+
+// ------------------------------------------------------------------ input & loop
+const g=new Game();
+let S=1,stateAt=0,prevState="title";
+function resize(){
+ const dpr=Math.min(window.devicePixelRatio||1,3),vw=innerWidth,vh=innerHeight,k=Math.min(vw/W,vh/H);
+ cv.style.width=W*k+"px";cv.style.height=H*k+"px";
+ cv.width=Math.round(W*k*dpr);cv.height=Math.round(H*k*dpr);S=cv.width/W;
+}
+addEventListener("resize",resize);addEventListener("orientationchange",()=>setTimeout(resize,200));
+function toGame(e){const r=cv.getBoundingClientRect();return[(e.clientX-r.left)/r.width*W,(e.clientY-r.top)/r.height*H]}
+let ps=null;
+cv.addEventListener("pointerdown",e=>{e.preventDefault();touch=e.pointerType!=="mouse";ps={y:e.clientY,moved:false};try{cv.setPointerCapture(e.pointerId)}catch(_){}});
+cv.addEventListener("pointermove",e=>{if(!ps)return;const dy=e.clientY-ps.y;
+ if(Math.abs(dy)>22){g.move(dy<0?-1:1);ps.y=e.clientY;ps.moved=true}});
+cv.addEventListener("pointerup",e=>{
+ if(!ps)return;const moved=ps.moved;ps=null;if(moved)return;
+ if(g.state==="run"){const[,y]=toGame(e);g.lane=clamp(Math.floor((y-LANE_TOP)/LANE_H),0,LANES-1)}
+ else if(performance.now()-stateAt>700)g.start();
+});
+cv.addEventListener("pointercancel",()=>{ps=null});
+cv.addEventListener("contextmenu",e=>e.preventDefault());
+addEventListener("keydown",e=>{
+ const k=e.key;
+ if(["ArrowUp","ArrowDown"," "].includes(k))e.preventDefault();
+ touch=false;
+ if(k==="ArrowUp"||k==="w"||k==="W")g.move(-1);
+ else if(k==="ArrowDown"||k==="s"||k==="S")g.move(1);
+ else if((k===" "||k==="Enter")&&g.state==="title")g.start();
+ else if((k==="r"||k==="R"||k===" "||k==="Enter")&&(g.state==="won"||g.state==="lost")&&performance.now()-stateAt>400)g.start();
+});
+let last=performance.now();
+function frame(t){
+ const dt=Math.min((t-last)/1000,.05);last=t;const now=t/1000;
+ g.update(dt);fx.update(dt,g);
+ if(g.state!==prevState){prevState=g.state;stateAt=performance.now()}
+ ctx.setTransform(S,0,0,S,0,0);
+ X.fillStyle="#000";X.fillRect(0,0,W,H);
+ const[ox,oy]=fx.offset();
+ X.save();X.translate(ox,oy);drawWorld(g,now);X.restore();
+ drawHud(g,now);drawOverlays(g);
+ requestAnimationFrame(frame);
+}
+buildAssets();resize();requestAnimationFrame(frame);
+</script>
+</body></html>

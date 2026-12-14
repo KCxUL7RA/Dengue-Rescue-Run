@@ -1,0 +1,1578 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Dengue Rescue Run</title>
+<style>
+html,body{margin:0;height:100%;background:#111;overflow:hidden}
+#c{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#000;touch-action:none;outline:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="1000" height="700" tabindex="0"></canvas>
+<script>
+'use strict';
+// ============================================================
+// DENGUE RESCUE RUN - HTML5 canvas version (ported from the pygame game)
+// Educational game only. It does not diagnose or treat dengue.
+// The nutrition meter is a GAME meter, not a medical measurement.
+// ============================================================
+const WIDTH = 1000, HEIGHT = 700, RUN_SECONDS = 60;
+const cv = document.getElementById('c');
+const mainCtx = cv.getContext('2d');
+let g = mainCtx;
+
+function fit() {
+  const s = Math.min(window.innerWidth / WIDTH, window.innerHeight / HEIGHT);
+  cv.style.width = (WIDTH * s) + 'px';
+  cv.style.height = (HEIGHT * s) + 'px';
+}
+window.addEventListener('resize', fit); fit();
+
+// ---------------- Rect helper ----------------
+class Rect {
+  constructor(x, y, w, h) { this.x = x; this.y = y; this.w = w; this.h = h; }
+  get right() { return this.x + this.w; }
+  get bottom() { return this.y + this.h; }
+  get top() { return this.y; }
+  get left() { return this.x; }
+  get centerx() { return this.x + this.w / 2; }
+  get centery() { return this.y + this.h / 2; }
+  has(p) { return p[0] >= this.x && p[0] < this.x + this.w && p[1] >= this.y && p[1] < this.y + this.h; }
+  inflate(dx, dy) { return new Rect(this.x - dx / 2, this.y - dy / 2, this.w + dx, this.h + dy); }
+  move(dx, dy) { return new Rect(this.x + dx, this.y + dy, this.w, this.h); }
+}
+const rc = r => Array.isArray(r) ? new Rect(r[0], r[1], r[2], r[3]) : r;
+
+// ---------------- Colours ----------------
+const NAVY = [23, 39, 62], BLUE = [48, 126, 190], SKY = [219, 240, 250], GREEN = [45, 145, 98];
+const PALE_GREEN = [224, 245, 230], YELLOW = [255, 207, 82], RED = [204, 75, 75], PALE_RED = [255, 230, 228];
+const WHITE = [255, 255, 255], INK = [35, 48, 62], GREY = [111, 128, 145], LIGHT = [246, 249, 252];
+const PURPLE = [126, 104, 180], ORANGE = [235, 145, 60], BROWN = [139, 93, 61], SKIN = [243, 197, 156];
+const OUT = [40, 50, 64], HAIR = [58, 40, 32];
+const css = c => typeof c === 'string' ? c : (c.length === 4 ? 'rgba(' + c[0] + ',' + c[1] + ',' + c[2] + ',' + (c[3] / 255) + ')' : 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')');
+const lighter = (c, a = 28) => [Math.min(255, c[0] + a), Math.min(255, c[1] + a), Math.min(255, c[2] + a)];
+const darker = (c, a = 45) => [Math.max(0, c[0] - a), Math.max(0, c[1] - a), Math.max(0, c[2] - a)];
+const same = (a, b) => a === b;
+
+// ---------------- Drawing primitives (pygame-like) ----------------
+function rpath(x, y, w, h, r) {
+  g.beginPath();
+  if (!r) { g.rect(x, y, w, h); return; }
+  let a, b, c, d;
+  if (Array.isArray(r)) [a, b, c, d] = r; else a = b = c = d = r;
+  const m = Math.max(0, Math.min(w, h) / 2);
+  a = Math.min(a, m); b = Math.min(b, m); c = Math.min(c, m); d = Math.min(d, m);
+  g.moveTo(x + a, y); g.lineTo(x + w - b, y); g.arcTo(x + w, y, x + w, y + b, b);
+  g.lineTo(x + w, y + h - c); g.arcTo(x + w, y + h, x + w - c, y + h, c);
+  g.lineTo(x + d, y + h); g.arcTo(x, y + h, x, y + h - d, d);
+  g.lineTo(x, y + d); g.arcTo(x, y, x + a, y, a); g.closePath();
+}
+function fr(c, r, br = 0) { r = rc(r); g.fillStyle = css(c); rpath(r.x, r.y, r.w, r.h, br); g.fill(); }
+function sr(c, r, w = 1, br = 0) {
+  r = rc(r); g.strokeStyle = css(c); g.lineWidth = w;
+  const sh = v => Math.max(0, v - w / 2);
+  rpath(r.x + w / 2, r.y + w / 2, r.w - w, r.h - w, Array.isArray(br) ? br.map(sh) : sh(br)); g.stroke();
+}
+function fc(c, x, y, r) { if (r <= 0) return; g.fillStyle = css(c); g.beginPath(); g.arc(x, y, r, 0, 2 * Math.PI); g.fill(); }
+function sc(c, x, y, r, w = 1) { if (r <= 0) return; g.strokeStyle = css(c); g.lineWidth = w; g.beginPath(); g.arc(x, y, Math.max(0, r - w / 2), 0, 2 * Math.PI); g.stroke(); }
+function fe(c, r) { r = rc(r); if (r.w <= 0 || r.h <= 0) return; g.fillStyle = css(c); g.beginPath(); g.ellipse(r.centerx, r.centery, r.w / 2, r.h / 2, 0, 0, 2 * Math.PI); g.fill(); }
+function se(c, r, w = 1) { r = rc(r); if (r.w <= w || r.h <= w) return; g.strokeStyle = css(c); g.lineWidth = w; g.beginPath(); g.ellipse(r.centerx, r.centery, r.w / 2 - w / 2, r.h / 2 - w / 2, 0, 0, 2 * Math.PI); g.stroke(); }
+function pathPts(pts) { g.beginPath(); g.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) g.lineTo(pts[i][0], pts[i][1]); }
+function fp(c, pts) { g.fillStyle = css(c); pathPts(pts); g.closePath(); g.fill(); }
+function sp(c, pts, w = 1) { g.strokeStyle = css(c); g.lineWidth = w; g.lineJoin = 'round'; pathPts(pts); g.closePath(); g.stroke(); }
+function ln(c, a, b, w = 1) { g.strokeStyle = css(c); g.lineWidth = w; g.lineCap = 'butt'; g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(b[0], b[1]); g.stroke(); }
+function lines(c, pts, w = 1) { g.strokeStyle = css(c); g.lineWidth = w; g.lineJoin = 'round'; pathPts(pts); g.stroke(); }
+function arc(c, r, a0, a1, w = 1) {
+  r = rc(r); g.strokeStyle = css(c); g.lineWidth = w;
+  g.beginPath(); g.ellipse(r.centerx, r.centery, Math.max(0.1, r.w / 2), Math.max(0.1, r.h / 2), 0, -a1, -a0, false); g.stroke();
+}
+
+// ---------------- Fonts and text ----------------
+const FAMILY = '"Segoe UI","Helvetica Neue",Calibri,Arial,Verdana,sans-serif';
+const mf = (size, bold = false) => ({ size, bold });
+const F_TITLE = mf(60, true), F_H1 = mf(36, true), F_H2 = mf(27, true), F_BODY = mf(23), F_BODY_B = mf(23, true);
+const F_BUL = mf(21), F_SMALL = mf(18), F_TINY = mf(15, true);
+function setFont(f) { g.font = (f.bold ? 'bold ' : '') + Math.round(f.size * 0.92) + 'px ' + FAMILY; }
+function textW(t, f) { setFont(f); return g.measureText(String(t)).width; }
+const lineSize = f => Math.round(f.size * 1.3);
+function draw_text(text, x, y, font = F_BODY, colour = INK, centre = false) {
+  setFont(font); g.fillStyle = css(colour);
+  if (centre) { g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(String(text), x, y); }
+  else { g.textAlign = 'left'; g.textBaseline = 'top'; g.fillText(String(text), x, y + font.size * 0.1); }
+}
+function wrap_text(text, font, maxW) {
+  const words = String(text).split(/\s+/).filter(w => w !== '');
+  const out = []; let cur = '';
+  for (const w of words) {
+    const test = cur === '' ? w : cur + ' ' + w;
+    if (textW(test, font) <= maxW) cur = test; else { if (cur !== '') out.push(cur); cur = w; }
+  }
+  if (cur !== '') out.push(cur);
+  return out;
+}
+function paragraph(text, x, y, width, font = F_BODY, colour = INK, gap = 4) {
+  for (const line of wrap_text(text, font, width)) { draw_text(line, x, y, font, colour, false); y += lineSize(font) + gap; }
+  return y;
+}
+
+// ---------------- Surfaces (offscreen canvases) ----------------
+function newSurf(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+function onSurface(surf, fn) { const saved = g; g = surf.getContext('2d'); fn(); g = saved; }
+
+// ---------------- Sounds ----------------
+let AC = null;
+function initAudio() {
+  try { if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)(); if (AC.state === 'suspended') AC.resume(); } catch (e) { AC = null; }
+}
+const SND = {
+  click: [[660], 50, 0.15], good: [[523, 784], 150, 0.2], bad: [[220, 165], 200, 0.2], eat: [[880], 70, 0.15],
+  bite: [[300, 200], 160, 0.2], shoot: [[1100, 700], 70, 0.1], hit: [[320], 80, 0.15], win: [[523, 659, 784, 1047], 450, 0.2]
+};
+function play(name) {
+  if (!AC || !SND[name]) return;
+  const [freqs, ms, vol] = SND[name]; const d = ms / 1000, t0 = AC.currentTime;
+  const o = AC.createOscillator(), gn = AC.createGain(); o.type = 'sine';
+  freqs.forEach((f, i) => o.frequency.setValueAtTime(f, t0 + i * d / freqs.length));
+  gn.gain.setValueAtTime(vol, t0); gn.gain.linearRampToValueAtTime(0, t0 + d);
+  o.connect(gn); gn.connect(AC.destination); o.start(t0); o.stop(t0 + d);
+}
+
+// ---------------- Helper functions ----------------
+function draw_check(cx, cy, size, colour = WHITE, width = 4) {
+  lines(colour, [[cx - size, cy], [cx - size * 0.3, cy + size * 0.7], [cx + size, cy - size * 0.7]], width);
+}
+function make_card_back(w, h, colour, symbol = '?') {
+  const face = newSurf(w, h);
+  onSurface(face, () => {
+    panel([0, 0, w, h], colour, WHITE, 22, 5, true);
+    for (let i = 0; i < 6; i++) fc(lighter(colour, 18), 60 + i * (w - 120) / 5, 50 + (i % 2) * (h - 100), 22);
+    draw_text(symbol, w / 2, h / 2, mf(Math.floor(h * 0.5), true), WHITE, true);
+  });
+  return face;
+}
+function draw_flip(back, front, cx, cy, progress) {
+  const squash = Math.abs(Math.cos(progress * Math.PI));
+  const face = progress < 0.5 ? back : front;
+  const w = Math.max(2, Math.floor(face.width * squash));
+  g.drawImage(face, cx - w / 2, cy - face.height / 2, w, face.height);
+}
+function gradient(rect, top, bottom) {
+  const [x, y, w, h] = rect;
+  const gr = g.createLinearGradient(0, y, 0, y + h);
+  gr.addColorStop(0, css(top)); gr.addColorStop(1, css(bottom));
+  g.fillStyle = gr; g.fillRect(x, y, w, h);
+}
+function soft_shadow(rect, radius = 14, strength = 40, ellipse = false) {
+  const [x, y, w, h] = rect; const col = [0, 0, 0, strength];
+  if (ellipse) fe(col, [x, y, w, h]); else fr(col, [x, y, w, h], radius);
+}
+function panel(rect, fill = WHITE, border = SKY, radius = 18, width = 2, noShadow = false) {
+  rect = rc(rect);
+  if (!noShadow) soft_shadow([rect.x, rect.y + 4, rect.w, rect.h], radius, 38);
+  fr(fill, rect, radius);
+  if (border) sr(border, rect, width, radius);
+}
+let mouse = [-1, -1];
+function button(rect, label, fill = BLUE, textColour = WHITE, font = F_BODY_B) {
+  rect = rc(rect);
+  const hover = rect.has(mouse);
+  if (hover) fill = lighter(fill, 22);
+  fr(darker(fill), rect.move(0, 4), 14);
+  const top = rect.move(0, hover ? -2 : 0);
+  fr(fill, top, 14);
+  fr(lighter(fill, 16), [top.x + 4, top.y + 3, top.w - 8, Math.floor(top.h / 2) - 2], 11);
+  sr(WHITE, top, 2, 14);
+  draw_text(label, top.centerx, top.centery, font, textColour, true);
+}
+function top_bar(title) {
+  fr(LIGHT, [0, 0, WIDTH, HEIGHT]);
+  gradient([0, 0, WIDTH, 80], [36, 58, 92], [18, 32, 52]);
+  fr(BLUE, [0, 78, WIDTH, 3]);
+  draw_text(title, 26, 18, F_H1, WHITE);
+}
+function toast(message, colour, y = 92) {
+  const h = wrap_text(message, F_SMALL, 700).length * 24 + 22;
+  panel([120, y, 760, h], WHITE, colour, 14, 3);
+  paragraph(message, 140, y + 10, 720, F_SMALL, INK, 3);
+}
+function tooltip(text, rect) {
+  const w = textW(text, F_SMALL) + 28;
+  const x = Math.max(6, Math.min(WIDTH - w - 6, rect.centerx - w / 2));
+  let y = rect.top - 42;
+  if (y < 88) y = rect.bottom + 8;
+  fr(NAVY, [x, y, w, 32], 10); sr(WHITE, [x, y, w, 32], 2, 10);
+  draw_text(text, x + w / 2, y + 16, F_SMALL, WHITE, true);
+}
+function make_card_face(w, h, head_text, head_colour, title, body, draw_picture, footer = '') {
+  const face = newSurf(w, h);
+  onSurface(face, () => {
+    panel([0, 0, w, h], WHITE, head_colour, 22, 4, true);
+    fr(head_colour, [0, 0, w, 62], [22, 22, 0, 0]);
+    draw_text(head_text, w / 2, 31, F_H2, WHITE, true);
+    let text_x = 28;
+    if (draw_picture) { panel([24, 84, 230, 200], LIGHT, SKY, 16, 2, true); draw_picture(); text_x = 276; }
+    draw_text(title, text_x, 82, F_H2, NAVY);
+    paragraph(body, text_x, 128, w - text_x - 26, F_BODY, INK, 5);
+    if (footer !== '') draw_text(footer, w / 2, h - 22, F_SMALL, GREY, true);
+  });
+  return face;
+}
+function bullets(list, x, y, width, font = F_BUL, colour = INK, gap = 10) {
+  for (const line of list) { fc(BLUE, x + 6, y + 11, 5); y = paragraph(line, x + 24, y, width - 24, font, colour, 2) + gap; }
+  return y;
+}
+
+// ========================= GAME CONTENT ==========================
+const FOOD_GROUPS = ['Fluids', 'Energy', 'Protein', 'Vitamins'];
+const FOODS = {
+  WATER: ['good', 'Water', 'Plenty of water keeps you hydrated. Bonus: a short speed boost!', 'Fluids'],
+  ORS: ['good', 'ORS', 'Replaces the fluid and salts lost with vomiting and diarrhoea.', 'Fluids'],
+  NIMBU: ['good', 'Lemon water', 'A light, tasty way to drink more fluids and get vitamin C.', 'Fluids'],
+  COCONUT: ['good', 'Coconut water', 'Fluid plus natural salts. A gentle choice when eating is hard.', 'Fluids'],
+  ORANGE: ['good', 'Orange', 'Fluid plus vitamin C. A good fruit, but it does not cure dengue.', 'Vitamins'],
+  MOSAMBI: ['good', 'Sweet Lime', 'Sweet lime gives fluid and vitamin C.', 'Vitamins'],
+  GUAVA: ['good', 'Guava', 'One of the richest fruit sources of vitamin C.', 'Vitamins'],
+  KIWI: ['good', 'Kiwi', 'Packed with vitamin C and easy to eat.', 'Vitamins'],
+  SPINACH: ['good', 'Spinach', 'Leafy greens give iron and folate. Cook them soft and light.', 'Vitamins'],
+  EGG: ['good', 'Boiled egg', 'Easy-to-digest protein that helps the body repair itself.', 'Protein'],
+  YOGURT: ['good', 'Plain yogurt', 'Soft, gentle on the stomach, and a good source of protein.', 'Protein'],
+  BANANA: ['good', 'Banana', 'Soft and easy to eat when appetite is low. Quick energy.', 'Energy'],
+  DATES: ['good', 'Dates', 'A small, quick source of energy and iron.', 'Energy'],
+  APPLE: ['bad', 'Red apple', 'Nutritious, but red can be mistaken for blood. Skip it while ill.', 'Vitamins'],
+  WATERMELON: ['bad', 'Watermelon', 'Watery, but the red juice can look like blood. Skip it while ill.', 'Fluids'],
+  POMEGRANATE: ['bad', 'Pomegranate', 'Very nutritious, but the red juice can look like blood. Skip it.', 'Vitamins'],
+};
+const MOSQUITO_CARD = ['Dengue mosquito', 'Ouch! It bites in the DAYTIME and flies low. Cover your legs.'];
+const FOOD_KEYS = Object.keys(FOODS);
+const DECK_SIZE = FOOD_KEYS.length + 1;
+const GOOD_FOODS = FOOD_KEYS.filter(k => FOODS[k][0] === 'good');
+const BAD_FOODS = FOOD_KEYS.filter(k => FOODS[k][0] === 'bad');
+
+const TOOLS = ['Cover it', 'Empty or clean it', 'Throw it away'];
+const TOOL_HELP = ['Use it on water we need to keep, like drums, tanks and buckets.',
+  'Use it on water that just sits there, like saucers, vases, trays and bowls.',
+  'Use it on junk that collects rain, like old cans and tins.'];
+const ZONES = [{ name: 'Inside the House' }, { name: 'Outside the House' }];
+
+const SPOTS = [
+  { zone: 0, kind: 'vase', name: 'Flower vase', rect: [318, 298, 74, 112], breeding: true, tool: 1, why: 'Vase water is rarely changed. Easy for mosquito eggs.', fix: 'Empty it and change the water often.' },
+  { zone: 0, kind: 'dispenser', name: 'Dispenser drip tray', rect: [772, 322, 120, 240], breeding: true, tool: 1, why: 'Drips collect in the tray under the tap. A hidden pond.', fix: 'Wipe and scrub the tray every day.' },
+  { zone: 0, kind: 'chaibucket', name: 'Water bucket (balti)', rect: [600, 452, 100, 116], breeding: true, tool: 0, why: 'Water kept for days in an open bucket is a perfect nursery.', fix: 'Cover it with a lid, or empty and rinse it often.' },
+  { zone: 0, kind: 'bottles', name: 'Sealed bottles', rect: [520, 204, 110, 70], breeding: false, tool: null, why: 'Sealed bottles have no open water.', fix: '' },
+  { zone: 0, kind: 'dryvase', name: 'Dry vase', rect: [446, 326, 62, 84], breeding: false, tool: null, why: 'No water inside, so nothing can breed.', fix: '' },
+  { zone: 1, kind: 'drum', name: 'Open water drum', rect: [96, 338, 104, 134], breeding: true, tool: 0, why: 'Stored water with no lid is open to mosquitoes. A drum is a big nursery.', fix: 'Fit a tight lid.' },
+  { zone: 1, kind: 'saucer', name: 'Flower-pot saucer', rect: [410, 352, 72, 88], breeding: true, tool: 1, why: 'Water sits in the saucer after watering. Clean, still water is perfect for eggs.', fix: 'Empty the saucer and wipe it dry.' },
+  { zone: 1, kind: 'acbucket', name: 'AC water bucket', rect: [594, 330, 104, 112], breeding: true, tool: 1, why: 'Water drips from the AC into a bucket and sits there for days.', fix: 'Empty the bucket every day and scrub it.' },
+  { zone: 1, kind: 'birdbowl', name: 'Bird water bowl', rect: [712, 404, 76, 44], breeding: true, tool: 1, why: 'Water left for birds goes still. Mosquitoes can lay eggs in it.', fix: 'Scrub the bowl and give the birds fresh water daily.' },
+  { zone: 1, kind: 'tins', name: 'Old tins and buckets', rect: [720, 520, 150, 100], breeding: true, tool: 2, why: 'Old tins collect rain, and people forget about them.', fix: 'Throw them away.' },
+  { zone: 1, kind: 'tank', name: 'Water tank with lid', rect: [790, 262, 116, 170], breeding: false, tool: null, why: 'A tight lid keeps mosquitoes out. Well done!', fix: '' },
+  { zone: 1, kind: 'upbucket', name: 'Upside-down bucket', rect: [218, 490, 84, 78], breeding: false, tool: null, why: 'Turned upside down, it cannot hold water.', fix: '' },
+];
+SPOTS.forEach(s => { s.rect = new Rect(s.rect[0], s.rect[1], s.rect[2], s.rect[3]); });
+const REAL_SPOTS = SPOTS.map((s, i) => i).filter(i => SPOTS[i].breeding);
+const HINTS = {
+  'Flower vase': 'Something indoors that holds flowers and their water.',
+  'Dispenser drip tray': 'Check under the tap of the water machine.',
+  'Water bucket (balti)': 'Water we keep for later, on the floor.',
+  'Open water drum': 'Something big that stores water and stays open all day.',
+  'Flower-pot saucer': 'Look near the plants. Something small collects the water we pour on them.',
+  'AC water bucket': 'Cool air has a side effect: water that drips and stays.',
+  'Bird water bowl': 'A kind gesture for the birds can turn into a problem.',
+  'Old tins and buckets': 'Forgotten containers left outside in the rain.',
+};
+const zone_spots = z => SPOTS.map((s, i) => i).filter(i => SPOTS[i].zone === z);
+const zone_real = z => zone_spots(z).filter(i => SPOTS[i].breeding);
+
+const DRESS_ITEMS = [
+  ['Full-sleeved shirt', true, 'Great! Full sleeves cover your arms, so there is less bare skin to bite.'],
+  ['Long socks', true, 'Yes! Dengue mosquitoes cannot fly high, so they bite low, on legs and feet.'],
+  ['Net on the window', true, 'Correct! Window netting keeps mosquitoes out, even in the daytime.'],
+  ['Net over the bed', true, 'Right! A bed net protects you while you rest.'],
+  ['Shorts, short sleeves', false, 'Not a good choice. Bare arms and legs are easy targets.'],
+  ['Only protect at night', false, 'Not quite. Dengue mosquitoes bite mostly in the DAYTIME.'],
+];
+const MYTHS = [
+  ['Dengue mosquitoes only breed in dirty drains.', false, 'MYTH. They prefer CLEAN, still water.'],
+  ['Dengue mosquitoes mostly bite in the daytime.', true, 'FACT. Protect yourself all day.'],
+  ['Papaya leaf extract cures dengue.', false, 'MYTH. It is not proven. There is no cure.'],
+  ['A second dengue infection is usually milder.', false, 'MYTH. It can be MORE dangerous.'],
+  ['Red fruit is a good choice while you are ill.', false, 'MYTH. It is nutritious, but it can look like blood.'],
+];
+const HABITS = ['Empty and scrub water containers', 'Cover stored water tightly', 'Change vase and plant-tray water',
+  'Keep buckets and tins dry', 'Wear full sleeves and long socks', 'Fit window and bed nets'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const FULL_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const QUIZ = [
+  ['Where do dengue mosquitoes like to breed?',
+    [['Only in very dirty sewage', 'Not quite. They prefer CLEAN standing water.'],
+     ['Clean, standing water', 'Yes! Even a small amount of clean water is enough.'],
+     ['Inside dry cupboards', 'Not quite. Mosquitoes need water to lay eggs.']], 1],
+  ['When do dengue mosquitoes mostly bite?',
+    [['Only after midnight', 'Not quite. Dengue mosquitoes are not only night biters.'],
+     ['Only when it is raining', 'Not quite. They can bite on any day.'],
+     ['During the daytime', 'Yes! Daytime bites are the main danger, so protect yourself during the day.']], 2],
+  ['Is there a direct cure for dengue?',
+    [['Yes, a short course of antibiotics', 'Not quite. Antibiotics do not work on viruses.'],
+     ['Yes, any painkiller cures it', 'Not quite. Medicine may ease symptoms but does not cure the virus.'],
+     ['No. The immune system fights the virus', 'Yes! Care means support and making sure there is no bleeding while the body fights.']], 2],
+  ['What does dengue do to platelets?',
+    [['It lowers them', 'Yes! The virus slows how fast platelets are made and the body destroys them. Platelets help blood clot.'],
+     ['It raises them', 'Not quite. Dengue lowers platelets, which is why doctors watch the count.'],
+     ['Nothing at all', 'Not quite. A falling platelet count is one of the main signs.']], 0],
+  ['What if dengue strikes again before your platelets recover?',
+    [['You have less left to fight with, so it can be worse', 'Yes! Platelets need time to come back, and each wave lasts 7 to 10 days.'],
+     ['Nothing. Platelets recover straight away', 'Not quite. They need time to rebuild.'],
+     ['You become immune to dengue', 'Not quite. You are only protected from that one virus type.']], 0],
+  ['What should dengue patients eat and drink?',
+    [['Lots of water, fruit and vegetables, but no red fruit', 'Yes! High fluid intake, plus fruit and vegetables. Red fruit is skipped because it can be mistaken for blood.'],
+     ['Only red fruit, to build blood', 'Not quite. Red fruit is nutritious, but it can be mistaken for blood, so skip it while ill.'],
+     ['Very little, to rest the stomach', 'Not quite. Patients need HIGH fluid intake.']], 0],
+  ['Which clothing helps most against dengue bites?',
+    [['Shorts and sandals', 'Not quite. Bare legs and feet are where these mosquitoes bite.'],
+     ['Full sleeves and long socks', 'Yes! Dengue mosquitoes cannot fly high and mostly bite low.'],
+     ['Only a cap or hat', 'Not quite. A hat leaves arms and legs uncovered.']], 1],
+];
+
+// ============================================================
+// CHARACTERS
+// ============================================================
+function limb(a, b, colour, width) { ln(OUT, a, b, width + 3); ln(colour, a, b, width); }
+
+function draw_player(x, y, s = 1, f = 1, step = 0, sleeves = 'short', legs = 'pants') {
+  const swing = Math.sin(step) * 10 * s;
+  const shirt = sleeves === 'long' ? [60, 165, 115] : [62, 130, 205];
+  const pants = [52, 64, 104];
+  const lower = { pants: pants, shorts: SKIN, socks: [245, 245, 245] }[legs];
+  const lw = Math.max(5, Math.floor(9 * s));
+  fr(OUT, [x - f * 25 * s - 13 * s, y + 2 * s, 26 * s, 38 * s], 9 * s);
+  fr([238, 122, 72], [x - f * 25 * s - 11 * s, y + 4 * s, 22 * s, 34 * s], 8 * s);
+  for (const side of [-1, 1]) {
+    const hx = x + side * 8 * s;
+    const hip = [hx, y + 38 * s], knee = [hx + swing * side * 0.45, y + 55 * s], foot = [hx + swing * side, y + 72 * s];
+    limb(hip, knee, pants, lw); limb(knee, foot, lower, lw - 1);
+    const shoe = new Rect(foot[0] - 8 * s + f * 3 * s, foot[1] - 3 * s, 19 * s, 10 * s);
+    fe(OUT, shoe.inflate(3, 3)); fe(WHITE, shoe);
+  }
+  fr(OUT, [x - 21 * s, y + 1 * s, 42 * s, 43 * s], 12 * s);
+  fr(shirt, [x - 19 * s, y + 3 * s, 38 * s, 39 * s], 11 * s);
+  fr(lighter(shirt, 35), [x - 19 * s, y + 24 * s, 38 * s, 6 * s]);
+  fp(WHITE, [[x - 9 * s, y + 3 * s], [x + 9 * s, y + 3 * s], [x, y + 14 * s]]);
+  for (const side of [-1, 1]) {
+    const shoulder = [x + side * 19 * s, y + 11 * s];
+    const hand = [x + side * 32 * s, y + 33 * s - side * swing * 0.6];
+    if (sleeves === 'long') limb(shoulder, hand, shirt, Math.max(5, Math.floor(8 * s)));
+    else {
+      limb(shoulder, hand, SKIN, Math.max(5, Math.floor(7 * s)));
+      const half = [shoulder[0] + (hand[0] - shoulder[0]) * 0.38, shoulder[1] + (hand[1] - shoulder[1]) * 0.38];
+      limb(shoulder, half, shirt, Math.max(6, Math.floor(10 * s)));
+    }
+    fc(OUT, hand[0], hand[1], Math.max(4, 5.5 * s)); fc(SKIN, hand[0], hand[1], Math.max(3, 4 * s));
+  }
+  const hy0 = y - 17 * s;
+  fc(HAIR, x - f * 3 * s, hy0 - 3 * s, 25 * s);
+  for (const ex of [-1, 1]) { fc(OUT, x + ex * 22 * s, hy0 + 2 * s, 6 * s); fc(SKIN, x + ex * 22 * s, hy0 + 2 * s, 4.5 * s); }
+  fc(OUT, x, hy0, 24 * s); fc(SKIN, x, hy0, 22 * s);
+  fe(HAIR, [x - 24 * s, y - 44 * s, 48 * s, 24 * s]);
+  fp(HAIR, [[x - 22 * s, y - 30 * s], [x + f * 4 * s, y - 31 * s], [x + f * 22 * s, y - 22 * s], [x - f * 2 * s, y - 26 * s]]);
+  for (const ex of [-8, 8]) {
+    const exx = x + (ex + f * 3) * s;
+    fc(WHITE, exx, hy0 + 1 * s, Math.max(3, 5 * s));
+    fc(OUT, exx + f * 1.5 * s, hy0 + 1 * s, Math.max(2, 2.8 * s));
+    fc([255, 172, 160], exx, hy0 + 9 * s, Math.max(2, 3.5 * s));
+  }
+  arc(RED, [x - 7 * s + f * 3 * s, y - 14 * s, 14 * s, 9 * s], 3.3, 6.1, Math.max(2, 2 * s));
+}
+
+function ellipse_points(cx, cy, rx, ry, angle) {
+  const pts = [];
+  for (let k = 0; k < 14; k++) {
+    const a = k * 2 * Math.PI / 14, ex = Math.cos(a) * rx, ey = Math.sin(a) * ry;
+    pts.push([cx + ex * Math.cos(angle) - ey * Math.sin(angle), cy + ex * Math.sin(angle) + ey * Math.cos(angle)]);
+  }
+  return pts;
+}
+
+function draw_mosquito(x, y, s = 1, t = 0) {
+  const flap = Math.sin(t * 30);
+  for (const [dx, base] of [[-3, -1.25], [5, -0.85]]) {
+    const pts = ellipse_points(x + dx * s, y - 15 * s, 16 * s, 6 * s, base + flap * 0.25);
+    fp([205, 228, 245], pts); sp(GREY, pts, 1);
+  }
+  const lw = Math.max(2, 1.8 * s);
+  for (const [dx, bend] of [[-8, -12], [-1, -4], [6, 7]]) {
+    const knee = [x + (dx + bend * 0.5) * s, y + 12 * s];
+    ln(OUT, [x + dx * s, y + 4 * s], knee, lw);
+    ln(OUT, knee, [x + (dx + bend) * s, y + 22 * s], lw);
+  }
+  [[-34, 9], [-26, 7], [-18, 5], [-10, 3]].forEach(([ax, ay], i) => {
+    const colour = i % 2 === 0 ? OUT : [235, 235, 235];
+    fe(OUT, [x + ax * s - 1, y + ay * s - 1, 14 * s + 2, 11 * s + 2]);
+    fe(colour, [x + ax * s, y + ay * s, 14 * s, 11 * s]);
+  });
+  fe(OUT, [x - 12 * s, y - 6 * s, 24 * s, 17 * s]);
+  fe([90, 70, 60], [x - 10 * s, y - 4 * s, 20 * s, 13 * s]);
+  fc(OUT, x + 14 * s, y + 1 * s, Math.max(4, 7 * s));
+  fc(RED, x + 16 * s, y - 1 * s, Math.max(2, 3 * s));
+  ln(OUT, [x + 19 * s, y + 3 * s], [x + 33 * s, y + 8 * s], Math.max(2, 2 * s));
+}
+
+function blob(x, y, r, colour) {
+  fc(OUT, x, y, r + 2); fc(colour, x, y, r);
+  fe(lighter(colour, 70), [x - r * 0.55, y - r * 0.6, Math.max(3, r * 0.5), Math.max(2, r * 0.3)]);
+}
+
+function draw_food(kind, x, y, s = 1, label = true) {
+  const r = 16 * s;
+  const glass = () => [[x - 13 * s, y - 17 * s], [x + 13 * s, y - 17 * s], [x + 10 * s, y + 17 * s], [x - 10 * s, y + 17 * s]];
+  if (kind === 'BANANA') {
+    const angles = []; for (let k = 0; k < 11; k++) angles.push(0.12 * Math.PI + k * (0.76 * Math.PI) / 10);
+    const outer = angles.map(a => [x + Math.cos(a) * 22 * s, y - 4 * s + Math.sin(a) * 17 * s]);
+    const inner = angles.slice().reverse().map(a => [x + Math.cos(a) * 20 * s, y - 13 * s + Math.sin(a) * 11 * s]);
+    const all = outer.concat(inner);
+    fp(YELLOW, all); sp(OUT, all, 2);
+    fc(BROWN, outer[0][0], outer[0][1], Math.max(2, 3 * s)); fc(BROWN, outer[10][0], outer[10][1], Math.max(2, 3 * s));
+  } else if (kind === 'ORANGE') {
+    blob(x, y, r, ORANGE); fe(GREEN, [x + 1 * s, y - 23 * s, 13 * s, 7 * s]);
+  } else if (kind === 'WATER') {
+    fp([215, 238, 250], glass());
+    fp(BLUE, [[x - 12 * s, y - 4 * s], [x + 12 * s, y - 4 * s], [x + 10 * s, y + 17 * s], [x - 10 * s, y + 17 * s]]);
+    sp(OUT, glass(), 2);
+  } else if (kind === 'COCONUT') {
+    blob(x, y, r, BROWN);
+    for (const [dx, dy] of [[-5, -4], [5, -4], [0, 3]]) fc(OUT, x + dx * s, y + dy * s, Math.max(2, 2.5 * s));
+    ln(WHITE, [x + 4 * s, y - 15 * s], [x + 12 * s, y - 27 * s], 3);
+  } else if (kind === 'YOGURT') {
+    const cup = [[x - 15 * s, y - 8 * s], [x + 15 * s, y - 8 * s], [x + 11 * s, y + 19 * s], [x - 11 * s, y + 19 * s]];
+    fp(WHITE, cup); sp(OUT, cup, 2);
+    fe([250, 245, 240], [x - 15 * s, y - 12 * s, 30 * s, 9 * s]); se(OUT, [x - 15 * s, y - 12 * s, 30 * s, 9 * s], 1);
+    fr([230, 130, 150], [x - 13 * s, y + 2 * s, 26 * s, 5 * s]);
+    ln(GREY, [x + 5 * s, y - 9 * s], [x + 16 * s, y - 27 * s], 3);
+  } else if (kind === 'NIMBU' || kind === 'ORS') {
+    fp([225, 242, 250], glass());
+    const liquid = kind === 'NIMBU' ? [244, 232, 120] : [170, 226, 236];
+    fp(liquid, [[x - 12 * s, y - 8 * s], [x + 12 * s, y - 8 * s], [x + 10 * s, y + 17 * s], [x - 10 * s, y + 17 * s]]);
+    sp(OUT, glass(), 2);
+    if (kind === 'NIMBU') {
+      fc(OUT, x + 12 * s, y - 15 * s, Math.max(5, 9 * s)); fc([170, 214, 80], x + 12 * s, y - 15 * s, Math.max(4, 7 * s));
+      ln([240, 250, 200], [x + 12 * s, y - 21 * s], [x + 12 * s, y - 9 * s], 2);
+    } else {
+      fr(ORANGE, [x + 12 * s, y - 6 * s, 13 * s, 20 * s], 3); fr(WHITE, [x + 14 * s, y - 1 * s, 9 * s, 5 * s]);
+    }
+  } else if (kind === 'APPLE') {
+    blob(x, y, r, RED);
+    ln(BROWN, [x, y - 14 * s], [x + 3 * s, y - 23 * s], 3); fe(GREEN, [x + 3 * s, y - 24 * s, 12 * s, 7 * s]);
+  } else if (kind === 'WATERMELON') {
+    const rind = [[x - 22 * s, y - 13 * s], [x + 22 * s, y - 13 * s], [x, y + 21 * s]];
+    fp(GREEN, rind);
+    fp([228, 72, 84], [[x - 17 * s, y - 11 * s], [x + 17 * s, y - 11 * s], [x, y + 15 * s]]);
+    sp(OUT, rind, 2);
+    for (const [dx, dy] of [[-6, -5], [5, -5], [0, 3]]) fc(OUT, x + dx * s, y + dy * s, Math.max(1, 2 * s));
+  } else if (kind === 'POMEGRANATE') {
+    blob(x, y, r, [160, 32, 56]);
+    fp([160, 32, 56], [[x - 6 * s, y - 14 * s], [x - 3 * s, y - 23 * s], [x, y - 15 * s], [x + 3 * s, y - 23 * s], [x + 6 * s, y - 14 * s]]);
+  } else if (kind === 'EGG') {
+    const egg = new Rect(x - 14 * s, y - 20 * s, 28 * s, 38 * s);
+    fe(OUT, egg.inflate(4, 4)); fe([250, 246, 238], egg); fc(YELLOW, x, y + 2 * s, Math.max(3, 7 * s));
+  } else if (kind === 'MOSAMBI') {
+    blob(x, y, r, [184, 212, 84]); fc([214, 232, 130], x - 5 * s, y - 5 * s, Math.max(2, 4 * s)); fe(GREEN, [x + 1 * s, y - 23 * s, 13 * s, 7 * s]);
+  } else if (kind === 'KIWI') {
+    fc(OUT, x, y, 19 * s); fc([139, 105, 62], x, y, 17 * s); fc([126, 190, 64], x, y, 14 * s); fc([226, 240, 190], x, y, Math.max(2, 5 * s));
+    for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; fc(OUT, x + Math.cos(a) * 9 * s, y + Math.sin(a) * 9 * s, Math.max(1, 1.6 * s)); }
+  } else if (kind === 'GUAVA') {
+    blob(x, y, r, [170, 208, 92]); fc([206, 230, 140], x - 5 * s, y - 5 * s, Math.max(2, 4 * s)); fe(GREEN, [x + 1 * s, y - 23 * s, 13 * s, 7 * s]);
+  } else if (kind === 'SPINACH') {
+    for (const dx of [-9, 0, 9]) {
+      const leaf = new Rect(x + dx * s - 8 * s, y - 20 * s, 16 * s, 34 * s);
+      fe(OUT, leaf.inflate(3, 3)); fe([52, 140, 66], leaf);
+    }
+    ln([96, 170, 90], [x, y + 12 * s], [x, y + 22 * s], 3);
+  } else if (kind === 'DATES') {
+    for (const [dx, dy] of [[-9, 4], [8, -2]]) {
+      const d = new Rect(x + dx * s - 9 * s, y + dy * s - 13 * s, 18 * s, 28 * s);
+      fe(OUT, d.inflate(3, 3)); fe([112, 64, 40], d); fe([160, 100, 66], [d.x + 4 * s, d.y + 4 * s, 4 * s, 9 * s]);
+    }
+  }
+  if (label) draw_text(FOODS[kind][1], x, y + 31 * s, F_TINY, FOODS[kind][0] === 'good' ? GREEN : RED, true);
+}
+
+// ============================================================
+// OBJECT PICTURES
+// ============================================================
+let draw_wet = true;
+const P = (r, fx, fy) => [Math.floor(r.x + r.w * fx), Math.floor(r.y + r.h * fy)];
+const PR = (r, fx, fy, fw, fh) => new Rect(Math.floor(r.x + r.w * fx), Math.floor(r.y + r.h * fy), Math.max(1, Math.floor(r.w * fw)), Math.max(1, Math.floor(r.h * fh)));
+const water_colour = () => draw_wet ? [98, 170, 224] : [206, 194, 166];
+function oval(c, r, w = 2) { fe(c, r); se(OUT, r, w); }
+function box(c, r, radius = 6, w = 2) { r = rc(r); fr(c, r, radius); sr(OUT, r, w, radius); }
+
+function o_saucer(r) {
+  for (const [fx, fy, fw, fh, c] of [[0.10, 0.0, 0.40, 0.30, [70, 150, 80]], [0.46, 0.02, 0.44, 0.32, [92, 172, 98]], [0.27, 0.0, 0.42, 0.36, [60, 135, 72]]]) oval(c, PR(r, fx, fy, fw, fh), 1);
+  const pot = [P(r, 0.18, 0.34), P(r, 0.82, 0.34), P(r, 0.72, 0.82), P(r, 0.28, 0.82)];
+  fp([208, 114, 74], pot); sp(OUT, pot, 2);
+  box([190, 98, 62], PR(r, 0.13, 0.32, 0.74, 0.09), 3);
+  oval([172, 96, 60], PR(r, 0.0, 0.78, 1.0, 0.22));
+  fe(water_colour(), PR(r, 0.1, 0.83, 0.8, 0.11));
+}
+function o_drum(r, lid = false) {
+  const body = PR(r, 0.1, 0.14, 0.8, 0.84);
+  box([52, 112, 172], body, 10);
+  for (const fy of [0.42, 0.72]) ln([30, 80, 130], [body.x + 2, r.y + r.h * fy], [body.right - 2, r.y + r.h * fy], 3);
+  fr([96, 156, 212], PR(r, 0.2, 0.3, 0.07, 0.6), 3);
+  const top = PR(r, 0.1, 0.02, 0.8, 0.24);
+  if (lid) { oval([74, 94, 116], top); fc([170, 180, 190], top.centerx, top.centery, Math.max(3, r.w * 0.06)); }
+  else { oval([25, 55, 95], top); fe(water_colour(), PR(r, 0.16, 0.05, 0.68, 0.16)); }
+}
+function o_tank(r) {
+  fr(GREY, PR(r, 0.18, 0.62, 0.1, 0.38)); fr(GREY, PR(r, 0.72, 0.62, 0.1, 0.38));
+  box([188, 200, 214], PR(r, 0.06, 0.18, 0.88, 0.5), 12);
+  box([70, 90, 110], PR(r, 0.0, 0.08, 1.0, 0.14), 8);
+  const p = P(r, 0.5, 0.06); fc([70, 90, 110], p[0], p[1], Math.max(4, r.w * 0.07));
+  fr([150, 165, 180], PR(r, 0.2, 0.34, 0.6, 0.06));
+}
+function o_upbucket(r) {
+  const pts = [P(r, 0.32, 0.12), P(r, 0.68, 0.12), P(r, 0.94, 0.9), P(r, 0.06, 0.9)];
+  fp(ORANGE, pts); sp(OUT, pts, 2);
+  oval([210, 120, 40], PR(r, 0.04, 0.82, 0.92, 0.16));
+  arc(GREY, PR(r, 0.3, 0.0, 0.4, 0.4), 0, 3.14, 3);
+}
+function o_bowl(r) {
+  oval([200, 90, 90], PR(r, 0.04, 0.2, 0.92, 0.74)); oval([150, 60, 60], PR(r, 0.12, 0.3, 0.76, 0.4), 1);
+  fe(water_colour(), PR(r, 0.16, 0.36, 0.68, 0.26));
+  for (const fx of [0.3, 0.45, 0.6]) { const p = P(r, fx, 0.82); fc(WHITE, p[0], p[1], Math.max(2, r.h * 0.07)); }
+}
+function o_vase(r, filled = true) {
+  if (filled) {
+    for (const [fx, fy, c] of [[0.3, 0.02, [230, 80, 112]], [0.5, 0.0, [252, 204, 72]], [0.7, 0.05, [240, 122, 172]]]) {
+      ln([60, 130, 70], P(r, 0.5, 0.4), P(r, fx, fy + 0.1), 3);
+      const p = P(r, fx, fy + 0.08);
+      fc(OUT, p[0], p[1], Math.max(5, r.w * 0.17)); fc(c, p[0], p[1], Math.max(4, r.w * 0.14));
+    }
+  }
+  const gl = [P(r, 0.3, 0.36), P(r, 0.7, 0.36), P(r, 0.9, 0.98), P(r, 0.1, 0.98)];
+  fp([205, 232, 246], gl);
+  if (filled) fp(water_colour(), [P(r, 0.22, 0.62), P(r, 0.78, 0.62), P(r, 0.9, 0.98), P(r, 0.1, 0.98)]);
+  sp(OUT, gl, 2);
+}
+function o_dryvase(r) { o_vase(r, false); }
+function o_dispenser(r) {
+  box([236, 240, 244], PR(r, 0.12, 0.38, 0.76, 0.56), 10);
+  oval([140, 196, 238], PR(r, 0.2, 0.02, 0.6, 0.2)); box([140, 196, 238], PR(r, 0.2, 0.12, 0.6, 0.28), 8);
+  fr(RED, PR(r, 0.26, 0.56, 0.12, 0.06)); fr(BLUE, PR(r, 0.46, 0.56, 0.12, 0.06));
+  box([90, 100, 112], PR(r, 0.08, 0.88, 0.84, 0.1), 4);
+  fr(water_colour(), PR(r, 0.12, 0.905, 0.76, 0.045));
+}
+function o_bottles(r) {
+  for (let i = 0; i < 3; i++) {
+    const bx = 0.04 + i * 0.33;
+    box([150, 205, 235], PR(r, bx, 0.3, 0.26, 0.68), 8);
+    fr([150, 205, 235], PR(r, bx + 0.07, 0.1, 0.12, 0.24));
+    fr(NAVY, PR(r, bx + 0.05, 0.02, 0.16, 0.1), 3);
+    fr(WHITE, PR(r, bx, 0.52, 0.26, 0.18));
+  }
+}
+function o_tins(r) {
+  for (const [fx, fy, fw, fh, col] of [[0.0, 0.42, 0.3, 0.54, [200, 70, 70]], [0.34, 0.18, 0.3, 0.78, [236, 196, 70]]]) {
+    box(col, PR(r, fx, fy, fw, fh), 4);
+    oval([176, 182, 192], PR(r, fx, fy - 0.07, fw, 0.16), 1);
+    fe(water_colour(), PR(r, fx + 0.03, fy - 0.05, fw - 0.06, 0.1));
+    fr(WHITE, PR(r, fx + 0.04, fy + fh * 0.4, fw - 0.08, fh * 0.2));
+  }
+  const b = [P(r, 0.68, 0.34), P(r, 0.98, 0.34), P(r, 0.92, 0.98), P(r, 0.74, 0.98)];
+  fp([70, 130, 200], b); sp(OUT, b, 2);
+  oval([50, 100, 160], PR(r, 0.66, 0.28, 0.34, 0.14), 1);
+  fe(water_colour(), PR(r, 0.69, 0.3, 0.28, 0.09));
+}
+function o_chaibucket(r) {
+  arc(GREY, PR(r, 0.2, 0.0, 0.6, 0.5), 0, 3.14, 3);
+  const body = [P(r, 0.1, 0.24), P(r, 0.9, 0.24), P(r, 0.8, 0.98), P(r, 0.2, 0.98)];
+  fp([60, 130, 200], body); sp(OUT, body, 2);
+  ln([36, 90, 150], P(r, 0.14, 0.55), P(r, 0.86, 0.55), 3);
+  oval([44, 100, 160], PR(r, 0.06, 0.16, 0.88, 0.16), 2);
+  fe(water_colour(), PR(r, 0.12, 0.19, 0.76, 0.1));
+  if (draw_wet) for (const fx of [0.3, 0.55]) oval(WHITE, PR(r, fx, 0.17, 0.16, 0.08), 1);
+}
+function o_acbucket(r) {
+  box([244, 246, 248], PR(r, 0.0, 0.0, 1.0, 0.56), 8);
+  const p = P(r, 0.5, 0.28);
+  sc([170, 180, 190], p[0], p[1], Math.max(6, r.h * 0.18), 3); fc([170, 180, 190], p[0], p[1], Math.max(2, r.h * 0.05));
+  const body = [P(r, 0.22, 0.7), P(r, 0.78, 0.7), P(r, 0.7, 1.0), P(r, 0.3, 1.0)];
+  fp([60, 130, 200], body); sp(OUT, body, 2);
+  oval([44, 100, 160], PR(r, 0.18, 0.66, 0.64, 0.12), 2);
+  fe(water_colour(), PR(r, 0.23, 0.68, 0.54, 0.08));
+  if (draw_wet) for (const fy of [0.58, 0.63]) { const q = P(r, 0.5, fy); fc(water_colour(), q[0], q[1], 3); }
+}
+function o_birdbowl(r) {
+  oval([196, 120, 80], PR(r, 0.04, 0.34, 0.92, 0.62)); oval([150, 86, 52], PR(r, 0.12, 0.4, 0.76, 0.36), 1);
+  fe(water_colour(), PR(r, 0.16, 0.44, 0.68, 0.26));
+  const p = P(r, 0.78, 0.2); fc([96, 140, 200], p[0], p[1], Math.max(5, r.h * 0.2));
+  fp(ORANGE, [P(r, 0.88, 0.17), P(r, 0.99, 0.22), P(r, 0.88, 0.27)]);
+  const e = P(r, 0.82, 0.15); fc(OUT, e[0], e[1], 2);
+}
+const OBJECTS = { saucer: o_saucer, drum: o_drum, tank: o_tank, upbucket: o_upbucket, bowl: o_bowl, vase: o_vase, dryvase: o_dryvase,
+  dispenser: o_dispenser, bottles: o_bottles, tins: o_tins, chaibucket: o_chaibucket, acbucket: o_acbucket, birdbowl: o_birdbowl };
+
+function draw_object(kind, rect, wet = true) {
+  draw_wet = wet; rect = rc(rect);
+  if (kind === 'drum' && !wet) o_drum(rect, true);
+  else OBJECTS[kind](rect);
+  draw_wet = true;
+}
+
+// ============================================================
+// SCENE BACKGROUNDS
+// ============================================================
+function glow(cx, cy, radius, colour) {
+  for (let k = 0; k < 7; k++) fc([colour[0], colour[1], colour[2], 14 + k * 9], cx, cy, radius * (1 - k / 7));
+}
+const NO_SHADOW = ['gutter', 'actray', 'jar', 'bottles', 'vase', 'dryvase'];
+function draw_scene_objects(zone, is_wet) {
+  for (const i of zone_spots(zone)) {
+    const kind = SPOTS[i].kind, r = SPOTS[i].rect;
+    if (!NO_SHADOW.includes(kind)) soft_shadow([r.x + 4, r.bottom - 12, r.w - 8, 20], 0, 55, true);
+    draw_object(kind, r, is_wet(i));
+  }
+}
+function clouds(points) {
+  const t = performance.now() / 1000;
+  points.forEach(([cx, cy], k) => {
+    const x = ((cx + t * (7 + 3 * k)) % (WIDTH + 220) + (WIDTH + 220)) % (WIDTH + 220) - 110;
+    fe(WHITE, [x, cy, 110, 32]); fe(WHITE, [x + 24, cy - 14, 66, 32]); fe([236, 244, 250], [x + 10, cy + 18, 90, 14]);
+  });
+}
+function bg_yard() {
+  gradient([0, 80, WIDTH, 310], [132, 192, 238], [216, 238, 250]);
+  glow(900, 130, 90, [255, 230, 120]); fc(YELLOW, 900, 130, 34);
+  clouds([[120, 120], [560, 100], [780, 180]]);
+  for (const [hx, hw, hh, col] of [[0, 130, 90, [170, 196, 214]], [150, 110, 70, [180, 205, 220]], [760, 120, 80, [172, 198, 215]], [880, 120, 100, [168, 194, 212]]]) fr(col, [hx, 300 - hh, hw, hh + 92]);
+  gradient([0, 390, WIDTH, 250], [150, 205, 140], [120, 184, 116]);
+  fr([118, 80, 54], [40, 300, 24, 140]);
+  const sway = Math.floor(Math.sin(performance.now() / 700) * 4);
+  fc([84, 160, 96], 52 + sway, 262, 62); fc([98, 178, 110], 24 + sway, 290, 38); fc([110, 190, 120], 80 + sway, 240, 26);
+  box([246, 218, 176], [300, 212, 400, 228], 6);
+  const roof = [[268, 216], [500, 110], [732, 216]]; fp([198, 86, 78], roof); sp(OUT, roof, 2);
+  fr(BROWN, [620, 130, 34, 60]);
+  for (const wx of [330, 620]) { box(SKY, [wx, 262, 76, 66], 4); ln(WHITE, [wx + 38, 262], [wx + 38, 328], 3); ln(WHITE, [wx, 295], [wx + 76, 295], 3); }
+  box([150, 100, 70], [500, 332, 70, 108], 6); fc(YELLOW, 556, 388, 4);
+  fp([226, 212, 182], [[500, 450], [572, 450], [650, 640], [430, 640]]);
+  for (let fx = 0; fx < WIDTH; fx += 36) fr([214, 176, 120], [fx, 452, 14, 46]);
+  fr([196, 156, 104], [0, 464, WIDTH, 6]); fr([196, 156, 104], [0, 486, WIDTH, 6]);
+}
+function bg_inside() {
+  fr([236, 222, 196], [0, 80, WIDTH, 380]); fr([214, 196, 164], [0, 424, WIDTH, 36]); fr([190, 146, 100], [0, 460, WIDTH, 180]);
+  for (let fx = 0; fx < WIDTH; fx += 70) ln([170, 128, 86], [fx, 460], [fx - 30, 640], 2);
+  box(SKY, [50, 128, 200, 190], 6, 4); fr(WHITE, [148, 128, 4, 190]);
+  fr([200, 130, 160], [50, 128, 44, 190]); fr([200, 130, 160], [206, 128, 44, 190]);
+  box([250, 240, 210], [300, 120, 80, 58], 3, 3); fc([110, 170, 120], 340, 150, 14);
+  box([120, 92, 64], [380, 272, 260, 12], 2); fr([120, 92, 64], [400, 284, 10, 18]); fr([120, 92, 64], [610, 284, 10, 18]);
+  box([92, 150, 160], [20, 372, 230, 90], 18); box([110, 170, 180], [20, 440, 230, 66], 14);
+  fe([196, 120, 110], [280, 560, 400, 70]);
+  box([150, 108, 70], [290, 410, 260, 16], 3); fr([120, 84, 54], [302, 426, 12, 76]); fr([120, 84, 54], [526, 426, 12, 76]);
+}
+const SCENE_BG = [bg_inside, bg_yard];
+
+function draw_spot_ring(index, colour, with_check = true) {
+  const rect = SPOTS[index].rect;
+  sr(colour, rect.inflate(8, 8), 4, 14);
+  if (with_check) { fc(colour, rect.right, rect.top, 14); draw_check(rect.right, rect.top, 6, WHITE, 3); }
+}
+function draw_star(cx, cy, radius, colour) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, r = i % 2 === 0 ? radius : radius * 0.45; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); }
+  fp(colour, pts);
+}
+
+// ============================================================
+// GAME VARIABLES
+// ============================================================
+let state = 'menu', dt = 0, cur_zone = 0;
+let toast_text = '', toast_colour = GREEN, toast_time = 0;
+let s1_found = new Set(), s1_card = null, s1_card_t = 0, s1_card_back = null, s1_card_front = null;
+let run_time = 0, nutrition = 40, cards_got = new Set(), px = 500, py = 420, facing = 1, step = 0;
+let items = [], mosquitoes = [], floaters = [], boost_t = 0, stun_t = 0, invul_t = 0, fact = null, fact_t = 0;
+let foods_eaten = 0, red_hits = 0, mosquito_hits = 0;
+let s3_tool = null, s3_clean = new Set(), s3_mistakes = 0;
+let pledge_habits = new Set(), pledge_day = null, pledge_surface = null;
+let dress_on = new Set(), dress_wrong = new Set(), dress_mistakes = 0, dress_msg = '', dress_msg_colour = GREEN;
+let myth_index = 0, myth_score = 0, myth_answered = false, myth_ok = false, myth_choice = null;
+let quiz_index = 0, quiz_score = 0, quiz_tried = new Set(), quiz_solved = false, quiz_first_try = true, quiz_msg = '', quiz_msg_colour = GREEN;
+let fade_t = 0, shake_t = 0, particles = [];
+let boss_wave = 1, boss_hp = 0, boss_max = 1, boss_x = 500, boss_y = -120, boss_dir = 1, boss_enter = 0, boss_flash = 0, boss_atk = 1.5;
+let boss_phase = 0, boss_t = 0, boss_px = 500, boss_invul = 0, boss_result = null, boss_reason = '';
+let ammo = 0, platelets = 100, shoot_cd = 0, shots = [], blobs = [], minis = [];
+let wave_start_ammo = 0, wave_start_plat = 100, boss_hits = 0;
+const ZONE_SHORT = ['Inside the house', 'Outside the house'];
+
+const PLAY_RECT = new Rect(390, 250, 220, 56), CREDITS_RECT = new Rect(390, 326, 220, 56), MENU_BACK_RECT = new Rect(390, 628, 220, 54);
+const BOSS_GO_RECT = new Rect(390, 596, 220, 54), BOSS_BTN1 = new Rect(240, 420, 240, 54), BOSS_BTN2 = new Rect(520, 420, 240, 54);
+const GO_RECT = new Rect(390, 560, 220, 54), HINT_RECT = new Rect(556, 14, 104, 52), NEXT_BAR_RECT = new Rect(716, 648, 264, 44);
+const NEXT3_RECT = new Rect(18, 592, 264, 44), RUN_END_RECT = new Rect(340, 628, 320, 54), NUT_GO_RECT = new Rect(390, 630, 220, 54);
+const TOOL_RECTS = [0, 1, 2].map(i => new Rect(18 + i * 322, 648, 310, 44));
+const HABIT_RECTS = [0, 1, 2, 3, 4, 5].map(i => new Rect(40, 130 + i * 56, 480, 48));
+const DAY_CHIPS = [0, 1, 2, 3, 4, 5, 6].map(i => new Rect(40 + i * 70, 520, 64, 44));
+const PLEDGE_GO_RECT = new Rect(560, 484, 420, 54);
+const DRESS_RECTS = [0, 1, 2, 3, 4, 5].map(i => new Rect(590, 122 + i * 58, 380, 50));
+const DRESS_NEXT_RECT = new Rect(590, 616, 380, 54);
+const MYTH_RECT = new Rect(130, 380, 350, 76), FACT_RECT = new Rect(520, 380, 350, 76), MYTH_NEXT_RECT = new Rect(700, 600, 170, 50);
+const QUIZ_RECTS = [0, 1, 2].map(i => new Rect(70, 235 + i * 76, 860, 64));
+const QUIZ_NEXT_RECT = new Rect(740, 604, 190, 52), AGAIN_RECT = new Rect(390, 628, 220, 54);
+
+function go_to(s) { state = s; fade_t = 0.3; }
+function reset_game() {
+  s1_found = new Set(); s1_card = null; cur_zone = 0; s3_tool = null; s3_clean = new Set(); s3_mistakes = 0;
+  pledge_habits = new Set(); pledge_day = null; pledge_surface = null;
+  dress_on = new Set(); dress_wrong = new Set(); dress_mistakes = 0; dress_msg = '';
+  myth_index = 0; myth_score = 0; myth_answered = false;
+  quiz_index = 0; quiz_score = 0; quiz_tried = new Set(); quiz_solved = false; quiz_first_try = true; quiz_msg = '';
+  foods_eaten = 0; red_hits = 0; mosquito_hits = 0; nutrition = 40; cards_got = new Set();
+}
+function set_toast(text, colour, seconds = 3) { toast_text = text; toast_colour = colour; toast_time = seconds; }
+function show_toast(y = 92) { if (toast_time > 0) { toast_time -= dt; toast(toast_text, toast_colour, y); } }
+const real_found_count = () => [...s1_found].filter(i => SPOTS[i].breeding).length;
+function zone_progress(mode, z) {
+  const set = mode === 's1' ? s1_found : s3_clean; const real = zone_real(z);
+  return [real.filter(i => set.has(i)).length, real.length];
+}
+function hovered_spot() { for (const i of zone_spots(cur_zone)) if (SPOTS[i].rect.has(mouse)) return i; return null; }
+const rnd = (a, b) => a + Math.random() * (b - a);
+const rint = (a, b) => Math.floor(rnd(a, b + 1));
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+// ============================================================
+// MENU AND CREDITS
+// ============================================================
+function draw_menu() {
+  const seconds = performance.now() / 1000;
+  gradient([0, 0, WIDTH, 440], [112, 176, 234], [224, 241, 252]);
+  glow(880, 90, 110, [255, 230, 120]); fc(YELLOW, 880, 90, 38);
+  clouds([[60, 200], [420, 170], [700, 240]]);
+  gradient([0, 440, WIDTH, 260], [150, 205, 140], [104, 170, 104]);
+  for (const [bx, by, col] of [[20, 330, [238, 190, 143]], [760, 340, [215, 202, 170]], [880, 380, [200, 220, 240]]]) {
+    soft_shadow([bx + 6, by + 120, 150, 24], 0, 50, true);
+    box(col, [bx, by, 140, 130], 6);
+    const rf = [[bx - 10, by + 8], [bx + 70, by - 44], [bx + 150, by + 8]]; fp([198, 86, 78], rf); sp(OUT, rf, 2);
+    box(SKY, [bx + 22, by + 44, 34, 40], 4); box(SKY, [bx + 84, by + 44, 34, 40], 4);
+  }
+  panel([130, 30, 740, 140], NAVY, BLUE, 24, 4);
+  draw_text('DENGUE RESCUE RUN', WIDTH / 2, 88, F_TITLE, WHITE, true);
+  draw_text('Learn it. Prevent it. Share it.', WIDTH / 2, 138, F_BODY, [200, 220, 238], true);
+  panel([100, 184, 800, 44], WHITE, BLUE, 14, 3);
+  draw_text('There is no cure for dengue. Preventing it is the answer.', WIDTH / 2, 206, F_BODY, NAVY, true);
+  soft_shadow([120, 470, 150, 22], 0, 60, true);
+  draw_player(195, 360 + Math.sin(seconds * 6) * 3, 1.9, 1, seconds * 8);
+  draw_mosquito(810, 330 + Math.sin(seconds * 3) * 14, 2.2, seconds);
+  button(PLAY_RECT, 'PLAY', GREEN, WHITE, F_H2);
+  button(CREDITS_RECT, 'CREDITS', PURPLE);
+}
+function draw_credits() {
+  top_bar('CREDITS'); panel([140, 104, 720, 500]);
+  draw_text('Made by', WIDTH / 2, 150, F_BODY, GREY, true);
+  ['Ashish Kumar', 'Kausarali Mustafa Cochinwala', 'Sahil Kumar'].forEach((n, i) => draw_text(n, WIDTH / 2, 214 + i * 56, F_H2, NAVY, true));
+  draw_text('Supervised by', WIDTH / 2, 410, F_BODY, GREY, true);
+  draw_text('Javeria Samad', WIDTH / 2, 458, F_H2, NAVY, true);
+  button(MENU_BACK_RECT, 'BACK', BLUE);
+}
+
+// ============================================================
+// STAGE 1
+// ============================================================
+function draw_s1_intro() {
+  const seconds = performance.now() / 1000;
+  top_bar('STAGE 1  |  FIND THE BREEDING PLACES'); panel([60, 110, 880, 420]);
+  let y = 160;
+  for (const line of ['Dengue mosquitoes breed in CLEAN, still water.', 'Visit two places: inside and outside the house.', 'Tap what holds still water.']) {
+    fc(BLUE, 100, y + 14, 8); y = paragraph(line, 124, y, 440, F_H2, NAVY, 6) + 30;
+  }
+  draw_player(730, 300, 2.0, -1, 0);
+  draw_mosquito(850, 200 + Math.sin(seconds * 3) * 10, 1.8, seconds);
+  fe([225, 232, 238], [680, 372, 100, 16]);
+  button(GO_RECT, 'START', GREEN);
+}
+const BRIEF_LINES = [['Still water indoors can hide mosquito eggs.', 'Find the breeding places. Some things are safe!'],
+  ['Open water outdoors is the easiest for mosquitoes.', 'Find the breeding places. Watch for safe look-alikes!']];
+function draw_brief(mode) {
+  const seconds = performance.now() / 1000;
+  top_bar((mode === 's1' ? 'STAGE 1' : 'STAGE 3') + '  |  PLACE ' + (cur_zone + 1) + ' OF 2');
+  panel([120, 110, 760, 440]);
+  draw_text(ZONES[cur_zone].name.toUpperCase(), WIDTH / 2, 150, F_H1, NAVY, true);
+  if (mode === 's1') {
+    let y = 230;
+    for (const line of BRIEF_LINES[cur_zone]) y = paragraph(line, 160, y, 680, F_H2, INK, 6) + 28;
+    draw_text(zone_real(cur_zone).length + ' breeding places are hiding here.', WIDTH / 2, 420, F_BODY_B, GREEN, true);
+  } else {
+    draw_text('These are the places you will clean:', 160, 214, F_H2, INK);
+    let y = 264;
+    for (const i of zone_real(cur_zone)) { fc(ORANGE, 190, y + 14, 8); draw_text(SPOTS[i].name, 214, y, F_H2, NAVY); y += 50; }
+    draw_text('Pick a tool at the bottom, then tap the place.', WIDTH / 2, 520, F_BODY, GREY, true);
+  }
+  draw_mosquito(820, 160 + Math.sin(seconds * 3) * 8, 1.2, seconds);
+  button(GO_RECT.move(0, 20), 'GO', GREEN);
+}
+function draw_header_meter(mode, zone = null) {
+  panel([672, 14, 184, 52], WHITE, SKY, 12);
+  if (mode === 's1') {
+    if (zone === null) draw_text('Found  ' + real_found_count() + ' / ' + REAL_SPOTS.length, 764, 40, F_BODY_B, GREEN, true);
+    else { const [d, t] = zone_progress('s1', zone); draw_text('Here  ' + d + ' / ' + t, 764, 40, F_BODY_B, GREEN, true); }
+  } else {
+    const risk = Math.floor(100 * (REAL_SPOTS.length - s3_clean.size) / REAL_SPOTS.length);
+    draw_text('RISK', 700, 40, F_SMALL, GREY, true);
+    fr([225, 230, 235], [726, 30, 116, 20], 8);
+    fr(risk > 50 ? RED : (risk > 0 ? ORANGE : GREEN), [726, 30, Math.floor(1.16 * risk), 20], 8);
+  }
+}
+function ambient_mosquitoes(count) {
+  const seconds = performance.now() / 1000;
+  for (let k = 0; k < count; k++) {
+    const mx = 120 + (k * 211) % 760 + Math.sin(seconds * 1.1 + k) * 30;
+    const my = 262 + (k * 97) % 170 + Math.cos(seconds * 1.5 + k * 2) * 14;
+    draw_mosquito(mx, my, 1.0, seconds + k);
+  }
+}
+function open_card(i) {
+  const spot = SPOTS[i]; s1_card = i; s1_card_t = 0;
+  const colour = spot.breeding ? GREEN : ORANGE;
+  const head = spot.breeding ? 'BREEDING PLACE FOUND!' : 'NOT A BREEDING PLACE';
+  s1_card_back = make_card_back(700, 330, colour);
+  s1_card_front = make_card_face(700, 330, head, colour, spot.name, spot.why, () => draw_object(spot.kind, [44, 100, 190, 160], true), 'Click to continue');
+}
+function draw_zone1() {
+  top_bar(ZONE_SHORT[cur_zone].toUpperCase() + ' (' + (cur_zone + 1) + '/2)');
+  SCENE_BG[cur_zone]();
+  draw_scene_objects(cur_zone, () => true);
+  for (const i of zone_spots(cur_zone)) if (s1_found.has(i)) draw_spot_ring(i, SPOTS[i].breeding ? GREEN : ORANGE);
+  button(HINT_RECT, 'HINT', PURPLE);
+  draw_header_meter('s1', cur_zone);
+  gradient([0, 640, WIDTH, 60], [30, 50, 80], [18, 32, 52]);
+  draw_text('Tap things to check them.', 24, 659, F_BODY, WHITE);
+  const [d, t] = zone_progress('s1', cur_zone);
+  if (d === t) button(NEXT_BAR_RECT, 'NEXT', GREEN);
+  const over = s1_card === null ? hovered_spot() : null;
+  if (over !== null) { const r = SPOTS[over].rect; sr(WHITE, r.inflate(8, 8), 3, 12); tooltip(SPOTS[over].name, r); }
+  show_toast();
+  if (s1_card !== null) {
+    fr([0, 0, 0, 130], [0, 0, WIDTH, HEIGHT]);
+    s1_card_t += dt;
+    draw_flip(s1_card_back, s1_card_front, WIDTH / 2, 360, Math.min(1, s1_card_t / 0.8));
+  }
+}
+function show_hint() {
+  for (const i of zone_real(cur_zone)) if (!s1_found.has(i)) { set_toast('Hint: ' + HINTS[SPOTS[i].name], PURPLE, 4.5); return; }
+  set_toast('You found everything here. Press NEXT.', GREEN, 3);
+}
+function s1_event(e) {
+  if (e.type === 'key' && e.code === 'KeyH') show_hint();
+  if (e.type === 'down') {
+    if (s1_card !== null) { if (s1_card_t >= 0.8) s1_card = null; return; }
+    const [d, t] = zone_progress('s1', cur_zone);
+    if (d === t && NEXT_BAR_RECT.has(e.pos)) {
+      if (cur_zone === 0) { cur_zone = 1; go_to('s1_brief'); } else go_to('insight');
+      return;
+    }
+    if (HINT_RECT.has(e.pos)) { show_hint(); return; }
+    for (const i of zone_spots(cur_zone)) if (SPOTS[i].rect.has(e.pos)) { s1_found.add(i); play(SPOTS[i].breeding ? 'good' : 'bad'); open_card(i); return; }
+    set_toast('Nothing here. Keep looking!', GREY, 1.5);
+  }
+}
+function draw_insight() {
+  top_bar('STAGE 1 COMPLETE'); panel([180, 120, 640, 400], PALE_GREEN, GREEN);
+  draw_text(real_found_count() + ' / ' + REAL_SPOTS.length, WIDTH / 2, 200, F_TITLE, GREEN, true);
+  draw_text('breeding places found, all around our homes.', WIDTH / 2, 290, F_H2, NAVY, true);
+  draw_text('Fogging cannot empty a vase or a drum.', WIDTH / 2, 380, F_BODY_B, INK, true);
+  draw_text('Only we can.', WIDTH / 2, 420, F_BODY_B, INK, true);
+  button(GO_RECT.move(0, 36), 'NEXT', GREEN);
+}
+
+// ============================================================
+// NUTRITION LESSON
+// ============================================================
+function draw_nut_intro() {
+  top_bar('BEFORE THE RUN  |  WHY FOOD MATTERS'); panel([30, 98, 620, 520]);
+  bullets(['Eat light foods and drink lots of fluids.', 'Red fruit is nutritious but can look like blood, so skip it.',
+    'There is no cure for dengue. Food only helps your body cope.'], 55, 112, 570, F_BUL, INK, 8);
+  draw_text('GOOD', 55, 326, F_BODY_B, GREEN);
+  GOOD_FOODS.forEach((k, i) => draw_food(k, 92 + (i % 6) * 100, 382 + Math.floor(i / 6) * 54, 0.75));
+  draw_text('SKIP WHILE ILL', 55, 524, F_BODY_B, RED);
+  BAD_FOODS.forEach((k, i) => draw_food(k, 92 + i * 100, 574, 0.75));
+  paragraph('Just a game meter. Food does not cure dengue.', 420, 562, 210, F_SMALL, GREY);
+  panel([670, 98, 300, 520], PALE_GREEN, GREEN);
+  draw_text('HOW TO PLAY', 820, 126, F_H2, GREEN, true);
+  let y = paragraph('Run with the arrow keys or W A S D.', 692, 166, 256, F_BUL);
+  y = paragraph('Grab the good foods. Dodge mosquitoes and red fruit.', 692, y + 14, 256, F_BUL);
+  y = paragraph('You have ' + RUN_SECONDS + ' seconds.', 692, y + 14, 256, F_BUL);
+  y = paragraph('The more nutrients you collect, the more ammo you get for the boss.', 692, y + 14, 256, F_BUL);
+  button(NUT_GO_RECT, 'START THE RUN', GREEN);
+}
+
+// ============================================================
+// EFFECTS
+// ============================================================
+function burst(x, y, colour, count = 10) {
+  for (let k = 0; k < count; k++) {
+    const a = rnd(0, 6.28), sp_ = rnd(60, 220);
+    particles.push({ x, y, vx: Math.cos(a) * sp_, vy: Math.sin(a) * sp_, t: rnd(0.35, 0.7), c: colour });
+  }
+}
+function update_particles() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i]; p.t -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 300 * dt;
+    if (p.t <= 0) particles.splice(i, 1);
+  }
+}
+function draw_particles() { for (const p of particles) fc(p.c, p.x, p.y, Math.max(2, 6 * p.t)); }
+function shake_screen(amount = 6) {
+  const tmp = newSurf(WIDTH, HEIGHT); tmp.getContext('2d').drawImage(cv, 0, 0);
+  mainCtx.fillStyle = '#000'; mainCtx.fillRect(0, 0, WIDTH, HEIGHT);
+  mainCtx.drawImage(tmp, rint(-amount, amount), rint(-amount, amount));
+}
+
+// ============================================================
+// STAGE 2: NUTRITION RUN
+// ============================================================
+const food_bag = [];
+const RUN_DECOR = [];
+for (let i = 0; i < 70; i++) RUN_DECOR.push([rint(10, 990), rint(190, 690), pick([[255, 255, 255], [255, 225, 120], [240, 160, 190]])]);
+
+function start_run() {
+  run_time = 0; nutrition = 40; cards_got = new Set(); px = 500; py = 420; facing = 1; step = 0;
+  items = []; food_bag.length = 0; mosquitoes = []; floaters = []; particles = [];
+  boost_t = 0; stun_t = 0; invul_t = 0; shake_t = 0; fact = null;
+  foods_eaten = 0; red_hits = 0; mosquito_hits = 0;
+  for (let i = 0; i < 2; i++) spawn_mosquito();
+  for (let i = 0; i < 8; i++) spawn_item();
+  go_to('run');
+}
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } }
+function spawn_item() {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const x = rint(60, 940), y = rint(215, 590);
+    if (Math.hypot(x - px, y - py) < 120) continue;
+    if (items.some(o => Math.hypot(x - o.x, y - o.y) < 80)) continue;
+    let kind;
+    if (Math.random() < 0.14) kind = pick(BAD_FOODS);
+    else { if (!food_bag.length) { food_bag.push(...GOOD_FOODS); shuffle(food_bag); } kind = food_bag.pop(); }
+    items.push({ kind, x, y }); return;
+  }
+}
+function spawn_mosquito() {
+  let x = 0, y = 0;
+  for (let attempt = 0; attempt < 40; attempt++) { x = rint(60, 940); y = rint(215, 590); if (Math.hypot(x - px, y - py) > 250) break; }
+  mosquitoes.push({ x, y, angle: rnd(0, 6.28), turn: rnd(0.5, 2), t: Math.random() * 5 });
+}
+function show_fact(title, text, colour, group = '') {
+  const face = newSurf(330, 96);
+  onSurface(face, () => {
+    panel([0, 0, 330, 96], WHITE, colour, 16, 4, true);
+    draw_text(title, 14, 8, F_BODY_B, colour);
+    if (group !== '') { const tag = group.toUpperCase(); draw_text(tag, 316 - textW(tag, F_TINY), 16, F_TINY, GREY); }
+    paragraph(text, 14, 42, 304, F_SMALL, INK, 1);
+  });
+  fact = face; fact_t = 0;
+}
+const keys = new Set();
+const kRight = () => keys.has('ArrowRight') || keys.has('KeyD');
+const kLeft = () => keys.has('ArrowLeft') || keys.has('KeyA');
+const kDown = () => keys.has('ArrowDown') || keys.has('KeyS');
+const kUp = () => keys.has('ArrowUp') || keys.has('KeyW');
+
+function update_run() {
+  run_time += dt;
+  let dx = 0, dy = 0;
+  if (kRight()) dx += 1; if (kLeft()) dx -= 1; if (kDown()) dy += 1; if (kUp()) dy -= 1;
+  let speed = 250;
+  if (boost_t > 0) speed += 80;
+  if (stun_t > 0) speed *= 0.5;
+  if (dx !== 0 && dy !== 0) speed *= 0.7071;
+  px += dx * speed * dt; py += dy * speed * dt;
+  px = Math.max(35, Math.min(965, px)); py = Math.max(190, Math.min(595, py));
+  if (dx !== 0) facing = dx;
+  if (dx !== 0 || dy !== 0) step += dt * 14;
+  boost_t = Math.max(0, boost_t - dt); stun_t = Math.max(0, stun_t - dt); invul_t = Math.max(0, invul_t - dt); shake_t = Math.max(0, shake_t - dt);
+  fact_t += dt;
+  const mspeed = Math.min(220, 85 + run_time * 5);
+  const wanted = Math.min(6, 2 + Math.floor(run_time / 5));
+  while (mosquitoes.length < wanted) spawn_mosquito();
+  for (const m of mosquitoes) {
+    m.t += dt; m.turn -= dt;
+    if (m.turn <= 0) { m.angle = rnd(0, 6.28); m.turn = rnd(0.6, 1.6); }
+    m.x += Math.cos(m.angle) * mspeed * dt; m.y += Math.sin(m.angle) * mspeed * dt;
+    if (m.x < 40 || m.x > 960) { m.angle = Math.PI - m.angle; m.x = Math.max(40, Math.min(960, m.x)); }
+    if (m.y < 200 || m.y > 600) { m.angle = -m.angle; m.y = Math.max(200, Math.min(600, m.y)); }
+    if (invul_t <= 0 && Math.hypot(m.x - px, m.y - (py + 20)) < 36) {
+      nutrition = Math.max(0, nutrition - 12); mosquito_hits++; play('bite');
+      stun_t = 0.8; invul_t = 1.5; shake_t = 0.35; burst(px, py + 20, RED, 14);
+      cards_got.add('MOSQUITO'); show_fact(MOSQUITO_CARD[0], MOSQUITO_CARD[1], RED);
+      floaters.push({ text: '-12', x: px, y: py - 40, t: 1, colour: RED });
+    }
+  }
+  for (const it of items.slice()) {
+    if (Math.hypot(it.x - px, it.y - (py + 25)) < 42) {
+      const info = FOODS[it.kind]; let colour;
+      if (info[0] === 'good') {
+        nutrition = Math.min(100, nutrition + 9); foods_eaten++; play('eat');
+        floaters.push({ text: '+9', x: px, y: py - 40, t: 1, colour: GREEN }); burst(it.x, it.y, [120, 220, 130], 10); colour = GREEN;
+      } else {
+        nutrition = Math.max(0, nutrition - 6); red_hits++; play('bad');
+        floaters.push({ text: '-6', x: px, y: py - 40, t: 1, colour: RED }); burst(it.x, it.y, [230, 110, 110], 8); colour = RED;
+      }
+      if (it.kind === 'WATER') boost_t = 3;
+      show_fact(info[1], info[2], colour, info[3]); cards_got.add(it.kind);
+      items.splice(items.indexOf(it), 1);
+    }
+  }
+  while (items.length < 8) { spawn_item(); if (items.length < 8 && Math.random() < 0.5) break; }
+  for (let i = floaters.length - 1; i >= 0; i--) { const f = floaters[i]; f.t -= dt; f.y -= 45 * dt; if (f.t <= 0) floaters.splice(i, 1); }
+  update_particles();
+  if (run_time >= RUN_SECONDS) begin_boss();
+}
+function nutrition_label() { return nutrition >= 70 ? ['STRONG', GREEN] : (nutrition >= 40 ? ['OK', ORANGE] : ['LOW', RED]); }
+
+function draw_run() {
+  const seconds = performance.now() / 1000;
+  fr([170, 212, 150], [0, 0, WIDTH, HEIGHT]);
+  gradient([0, 0, WIDTH, 150], [132, 192, 238], [216, 238, 250]);
+  clouds([[80, 40], [520, 70], [820, 30]]);
+  fr([110, 170, 105], [0, 140, WIDTH, 50]);
+  for (let tx = 20; tx < WIDTH; tx += 90) {
+    const sway = Math.floor(Math.sin(seconds * 1.4 + tx) * 3);
+    fr(BROWN, [tx - 5, 140, 10, 36]); fc([84, 150, 92], tx + sway, 138, 32); fc([100, 170, 108], tx - 10 + sway, 128, 18);
+  }
+  gradient([0, 190, WIDTH, 510], [172, 214, 152], [150, 200, 134]);
+  fr([225, 212, 184], [0, 330, WIDTH, 100]); fr([205, 192, 164], [0, 330, WIDTH, 5]); fr([205, 192, 164], [0, 425, WIDTH, 5]);
+  for (let d = 0; d < WIDTH; d += 80) fr(WHITE, [d, 378, 40, 6], 3);
+  for (const [fx, fy, fc_] of RUN_DECOR) fc(fc_, fx, fy, 3);
+  for (const [bx, by] of [[120, 250], [800, 500], [300, 600]]) {
+    soft_shadow([bx - 4, by + 18, 80, 14], 0, 50, true);
+    fr([150, 108, 70], [bx, by, 70, 10], 3); fr([110, 80, 54], [bx + 6, by + 10, 6, 14]); fr([110, 80, 54], [bx + 58, by + 10, 6, 14]);
+  }
+  for (const it of items) {
+    const bob = Math.sin(seconds * 4 + it.x) * 3;
+    soft_shadow([it.x - 18, it.y + 18, 36, 10], 0, 55, true);
+    draw_food(it.kind, it.x, it.y + bob, 1.0);
+  }
+  for (const m of mosquitoes) draw_mosquito(m.x, m.y, 1.1, m.t);
+  soft_shadow([px - 26, py + 66, 52, 14], 0, 60, true);
+  if (invul_t <= 0 || Math.floor(seconds * 10) % 2 === 0) draw_player(px, py, 1.0, facing, step, 'short', 'pants');
+  for (const f of floaters) draw_text(f.text, f.x, f.y, F_H2, f.colour, true);
+  draw_particles();
+  panel([14, 12, 972, 94], WHITE, SKY);
+  draw_text('TIME', 38, 22, F_SMALL, GREY);
+  draw_text(Math.max(0, Math.floor(RUN_SECONDS - run_time) + 1), 38, 44, F_H1, RUN_SECONDS - run_time < 8 ? RED : NAVY);
+  draw_text('FLASHCARDS', 140, 22, F_SMALL, GREY);
+  draw_text(cards_got.size + ' / ' + DECK_SIZE, 140, 44, F_H1, PURPLE);
+  const [label, lc] = nutrition_label();
+  draw_text('NUTRITION LEVEL', 300, 22, F_SMALL, GREY);
+  fr([225, 230, 235], [300, 52, 260, 24], 10); fr(lc, [300, 52, Math.max(6, 2.6 * nutrition), 24], 10);
+  draw_text(label, 572, 50, F_BODY_B, lc);
+  draw_text('GREEN name = collect', 705, 24, F_SMALL, GREEN);
+  draw_text('RED name or mosquito = avoid', 705, 48, F_SMALL, RED);
+  if (boost_t > 0) draw_text('WATER BOOST!', 705, 74, F_SMALL, BLUE);
+  draw_text('Arrow keys or W A S D to run   |   ESC to skip ahead', WIDTH / 2, 682, F_SMALL, NAVY, true);
+  if (fact !== null && fact_t < 2.5) {
+    const cw = fact.width; let onLeft = facing > 0;
+    if (onLeft && px < 20 + cw + 60) onLeft = false; else if (!onLeft && px > WIDTH - 20 - cw - 60) onLeft = true;
+    g.drawImage(fact, onLeft ? 20 : WIDTH - 20 - cw, 112);
+  }
+  if (shake_t > 0) shake_screen(6);
+}
+function run_event(e) { if (e.type === 'key' && e.code === 'Escape') begin_boss(); }
+
+// ============================================================
+// STAGE 2B: BOSS FIGHT
+// ============================================================
+const AMMO_BASE = 30, AMMO_PER_POINT = 2;
+function begin_boss() { boss_wave = 1; ammo = AMMO_BASE + AMMO_PER_POINT * nutrition; platelets = 100; go_to('boss_intro'); }
+function start_boss_wave(wave, retry = false) {
+  boss_wave = wave;
+  if (retry) { ammo = wave_start_ammo; platelets = wave_start_plat; } else { wave_start_ammo = ammo; wave_start_plat = platelets; }
+  boss_max = 35; boss_hp = boss_max; boss_x = 500; boss_y = -120; boss_dir = 1; boss_enter = 0; boss_flash = 0; boss_atk = 1.6;
+  boss_phase = 0; boss_t = 0; boss_px = 500; boss_invul = 0; boss_result = null; boss_reason = ''; shoot_cd = 0;
+  shots = []; blobs = []; minis = []; particles = []; boss_hits = 0;
+  go_to('boss');
+}
+function update_boss() {
+  boss_t += dt; update_particles();
+  shake_t = Math.max(0, shake_t - dt); boss_flash = Math.max(0, boss_flash - dt); boss_invul = Math.max(0, boss_invul - dt);
+  if (boss_result !== null) return;
+  let move = 0; if (kRight()) move += 1; if (kLeft()) move -= 1;
+  boss_px = Math.max(45, Math.min(955, boss_px + move * 340 * dt));
+  boss_enter = Math.min(1, boss_enter + dt / 1.5);
+  const ease = 1 - Math.pow(1 - boss_enter, 2);
+  boss_y = -120 + 370 * ease;
+  const fighting = boss_enter >= 1;
+  shoot_cd = Math.max(0, shoot_cd - dt);
+  if (fighting && keys.has('Space') && shoot_cd <= 0 && ammo > 0) {
+    shots.push({ x: boss_px, y: 545, kind: pick(GOOD_FOODS) }); ammo--; play('shoot'); shoot_cd = 0.2;
+  }
+  for (const sh of shots.slice()) {
+    sh.y -= 560 * dt; let hit = false;
+    if (fighting && Math.abs(sh.x - boss_x) < 135 && Math.abs(sh.y - boss_y) < 50) {
+      boss_hp--; play('hit'); boss_hits++; boss_flash = 0.12; burst(sh.x, sh.y, [255, 210, 90], 6); hit = true;
+    } else {
+      for (const m of minis.slice()) {
+        if (Math.hypot(sh.x - m.x, sh.y - m.y) < 30) { minis.splice(minis.indexOf(m), 1); burst(m.x, m.y, [130, 230, 130], 8); hit = true; break; }
+      }
+    }
+    if (hit || sh.y < 60) shots.splice(shots.indexOf(sh), 1);
+  }
+  if (fighting) {
+    const frac = Math.max(0, boss_hp / boss_max), speed = 110 + 130 * (1 - frac);
+    boss_x += boss_dir * speed * dt;
+    if (boss_x > 850) { boss_x = 850; boss_dir = -1; }
+    if (boss_x < 150) { boss_x = 150; boss_dir = 1; }
+    boss_atk -= dt;
+    if (boss_atk <= 0) {
+      boss_atk = Math.max(0.55, 1.5 - 0.8 * (1 - frac));
+      const aim = (boss_px - boss_x) * 0.55;
+      blobs.push({ x: boss_x + 60, y: boss_y + 40, vx: Math.max(-170, Math.min(170, aim)), vy: 230 });
+    }
+    if ((boss_phase === 0 && frac < 0.66) || (boss_phase === 1 && frac < 0.33)) {
+      boss_phase++;
+      for (let k = 0; k < 2; k++) minis.push({ x: boss_x - 80 + k * 160, y: boss_y + 40, t: Math.random() * 5 });
+    }
+  }
+  for (const b of blobs.slice()) {
+    b.x += b.vx * dt; b.y += b.vy * dt;
+    if (b.y > 700 || b.x < -20 || b.x > 1020) blobs.splice(blobs.indexOf(b), 1);
+    else if (boss_invul <= 0 && Math.hypot(b.x - boss_px, b.y - 598) < 34) {
+      blobs.splice(blobs.indexOf(b), 1); platelets = Math.max(0, platelets - 10); play('bite'); boss_invul = 0.9; shake_t = 0.3; burst(boss_px, 598, RED, 12);
+    }
+  }
+  for (const m of minis.slice()) {
+    m.t += dt; m.y += 150 * dt; m.x += Math.sin(m.t * 4) * 90 * dt + (boss_px - m.x) * 0.6 * dt;
+    if (m.y > 690) minis.splice(minis.indexOf(m), 1);
+    else if (boss_invul <= 0 && Math.hypot(m.x - boss_px, m.y - 598) < 36) {
+      minis.splice(minis.indexOf(m), 1); platelets = Math.max(0, platelets - 8); play('bite'); boss_invul = 0.9; shake_t = 0.3; burst(boss_px, 598, RED, 12);
+    }
+  }
+  if (boss_hp <= 0) { boss_result = 'won'; play('win'); burst(boss_x, boss_y, [255, 210, 90], 40); blobs = []; minis = []; }
+  else if (platelets <= 0) { boss_result = 'lost'; boss_reason = 'platelets'; }
+  else if (ammo <= 0 && shots.length === 0 && fighting) { boss_result = 'lost'; boss_reason = 'ammo'; }
+}
+function draw_boss_backdrop(seconds) {
+  gradient([0, 0, WIDTH, 700], [50, 44, 104], [244, 156, 112]);
+  for (let k = 0; k < 26; k++) if ((Math.floor(seconds * 2) + k) % 5 !== 0) fc([255, 255, 230], (k * 97) % WIDTH, 100 + (k * 53) % 220, 1 + k % 2);
+  for (let k = 0; k < 16; k++) {
+    const h = 60 + (k * 53) % 90;
+    fr([32, 30, 66], [k * 66, 660 - h, 58, h]);
+    for (let wy = 660 - h + 12; wy < 650; wy += 26) if ((k + wy) % 3) fr([255, 214, 120], [k * 66 + 12, wy, 8, 10]);
+  }
+  fr([24, 22, 48], [0, 652, WIDTH, 48]);
+}
+function draw_boss_mosquito(x, y, t, flash) {
+  const wobble = flash > 0 ? rint(-3, 3) : 0;
+  draw_mosquito(x + wobble, y + Math.sin(t * 5) * 6, 4.2, t);
+  const cx = x + wobble + 59, y0 = y - 28 + Math.sin(t * 5) * 6;
+  const crown = [[cx - 22, y0], [cx - 22, y0 - 26], [cx - 11, y0 - 12], [cx, y0 - 30], [cx + 11, y0 - 12], [cx + 22, y0 - 26], [cx + 22, y0]];
+  fp(YELLOW, crown); sp(OUT, crown, 2);
+}
+function draw_virus_blob(x, y) {
+  for (let k = 0; k < 8; k++) { const a = k * Math.PI / 4; ln([120, 40, 150], [x, y], [x + Math.cos(a) * 17, y + Math.sin(a) * 17], 3); }
+  fc(OUT, x, y, 13); fc([170, 70, 190], x, y, 11); fc([230, 150, 240], x - 3, y - 3, 3);
+}
+function draw_boss() {
+  const seconds = performance.now() / 1000;
+  draw_boss_backdrop(seconds);
+  draw_boss_mosquito(boss_x, boss_y, boss_t, boss_flash);
+  for (const m of minis) draw_mosquito(m.x, m.y, 0.9, m.t);
+  for (const b of blobs) draw_virus_blob(b.x, b.y);
+  for (const sh of shots) draw_food(sh.kind, sh.x, sh.y, 0.6, false);
+  soft_shadow([boss_px - 26, 656, 52, 14], 0, 70, true);
+  if (boss_invul <= 0 || Math.floor(seconds * 12) % 2 === 0) draw_player(boss_px, 590, 1.0, 1, 0);
+  draw_particles();
+  panel([14, 10, 972, 80], WHITE, SKY);
+  draw_text('PLATELETS', 34, 16, F_SMALL, GREY);
+  const bc = platelets >= 65 ? GREEN : (platelets >= 35 ? ORANGE : RED);
+  fr([225, 230, 235], [34, 46, 230, 24], 10); fr(bc, [34, 46, Math.max(0, 2.3 * platelets), 24], 10);
+  draw_text(platelets, 276, 44, F_BODY_B, bc);
+  draw_food('BANANA', 350, 56, 0.6, false);
+  draw_text('AMMO', 380, 16, F_SMALL, GREY); draw_text(ammo, 380, 36, F_H1, NAVY);
+  draw_text('MOSQUITO QUEEN', 530, 16, F_SMALL, GREY);
+  fr([225, 230, 235], [530, 46, 420, 24], 10); fr(RED, [530, 46, Math.max(0, 420 * Math.max(0, boss_hp) / boss_max), 24], 10);
+  draw_text('Left / Right to move   |   Space to shoot', WIDTH / 2, 684, F_SMALL, WHITE, true);
+  if (boss_enter < 1) draw_text('The Mosquito Queen arrives...', WIDTH / 2, 330, F_H1, WHITE, true);
+  if (shake_t > 0) shake_screen(6);
+  if (boss_result !== null) {
+    fr([0, 0, 0, 140], [0, 0, WIDTH, HEIGHT]);
+    panel([150, 160, 700, 340], WHITE, boss_result === 'won' ? GREEN : RED, 24, 4);
+    if (boss_result === 'won') {
+      draw_text('MOSQUITO QUEEN DEFEATED!', WIDTH / 2, 214, F_H1, GREEN, true);
+      paragraph('Nice shooting. Your platelets are at ' + platelets + ' / 100.', 190, 270, 620, F_BODY, INK, 6);
+      button(BOSS_BTN1, 'FIGHT AGAIN', BLUE); button(BOSS_BTN2, 'NEXT', GREEN);
+    } else {
+      let msg;
+      if (boss_reason === 'platelets') { draw_text('PLATELETS TOO LOW', WIDTH / 2, 214, F_H1, RED, true); msg = 'The virus blobs got through this time. Dodge them and try again.'; }
+      else { draw_text('OUT OF AMMO', WIDTH / 2, 214, F_H1, RED, true); msg = 'Eat more in the run to fight for longer.'; }
+      paragraph(msg, 190, 270, 620, F_BODY, INK, 6);
+      button(BOSS_BTN1, 'COLLECT MORE FOOD', BLUE); button(BOSS_BTN2, 'CONTINUE', GREY);
+    }
+  }
+}
+function boss_event(e) {
+  if (e.type === 'down' && boss_result !== null) {
+    if (boss_result === 'won') { if (BOSS_BTN1.has(e.pos)) start_boss_wave(boss_wave, true); else if (BOSS_BTN2.has(e.pos)) go_to('boss_mid'); }
+    else { if (BOSS_BTN1.has(e.pos)) start_run(); else if (BOSS_BTN2.has(e.pos)) go_to('boss_mid'); }
+  }
+}
+function draw_boss_intro() {
+  const seconds = performance.now() / 1000;
+  top_bar('STAGE 2  |  BOSS: THE MOSQUITO QUEEN'); panel([40, 104, 920, 470]);
+  draw_player(170, 320, 2.4, 1, seconds * 4);
+  draw_mosquito(800, 270 + Math.sin(seconds * 3) * 10, 3.6, seconds);
+  draw_text('The Mosquito Queen is here!', 310, 140, F_H2, NAVY);
+  let y = paragraph('Your nutrition is your ammo. You have ' + ammo + ' shots.', 310, 196, 340, F_BODY_B, GREEN, 6);
+  y = paragraph('Move left and right. Press Space to shoot food at the boss.', 310, y + 14, 340, F_BODY, INK, 6);
+  y = paragraph('Dodge the virus blobs. Every hit lowers your platelets.', 310, y + 14, 340, F_BODY, INK, 6);
+  button(BOSS_GO_RECT, 'FIGHT', RED, WHITE, F_H2);
+}
+function draw_boss_mid() {
+  top_bar('AFTER THE FIGHT  |  PLATELETS'); panel([40, 104, 920, 470]);
+  let y = paragraph('Platelets help your blood clot. Dengue lowers them.', 70, 130, 860, F_H2, INK, 6);
+  y = paragraph('They need 7 to 10 days to recover. If dengue strikes again before that, you have fewer platelets left to fight with.', 70, y + 14, 860, F_H2, INK, 6);
+  draw_text('Your platelets', 70, 316, F_BODY_B, NAVY);
+  fr([225, 230, 235], [70, 354, 860, 44], 14); fr(platelets >= 35 ? ORANGE : RED, [70, 354, Math.max(8, 8.6 * platelets), 44], 14);
+  draw_text('Now: ' + platelets + ' / 100', 70, 408, F_BODY, INK);
+  draw_text('That is why a second infection can be more dangerous.', WIDTH / 2, 490, F_BODY_B, RED, true);
+  button(BOSS_GO_RECT, 'CONTINUE', GREEN, WHITE, F_H2);
+}
+function draw_run_end() {
+  top_bar('STAGE 2  |  COMPLETE'); panel([30, 96, 940, 218]);
+  const [label, lc] = nutrition_label();
+  draw_text('Nutrition: ' + nutrition + ' / 100 (' + label + ')     Platelets: ' + platelets + ' / 100', 55, 108, F_H2, lc);
+  draw_text('Foods eaten: ' + foods_eaten + '     Red fruit: ' + red_hits + '     Mosquito bites: ' + mosquito_hits, 55, 146, F_BODY, INK);
+  draw_text('Your flashcard deck: ' + cards_got.size + ' / ' + DECK_SIZE, 55, 182, F_BODY_B, PURPLE);
+  const groups = new Set();
+  for (const k of cards_got) if (FOODS[k] && FOODS[k][0] === 'good') groups.add(FOODS[k][3]);
+  draw_text('Food groups covered: ' + groups.size + ' / ' + FOOD_GROUPS.length, 520, 182, F_BODY_B, GREEN);
+  const deck = FOOD_KEYS.concat(['MOSQUITO']), stepx = 900 / deck.length;
+  deck.forEach((k, i) => {
+    const cx = Math.floor(55 + i * stepx), got = cards_got.has(k);
+    panel([cx - 21, 218, 42, 84], got ? PALE_GREEN : [232, 236, 240], got ? GREEN : GREY, 10);
+    if (got) { if (k === 'MOSQUITO') draw_mosquito(cx + 4, 262, 0.5, 0); else draw_food(k, cx, 258, 0.55, false); }
+    else draw_text('?', cx, 260, F_H1, GREY, true);
+  });
+  panel([30, 326, 940, 290], WHITE, GREEN);
+  draw_text('WHAT TO DO', 55, 338, F_H2, GREEN);
+  bullets(['Drink plenty of fluids and eat light foods.', 'Fever getting worse on day 3? See a doctor and get tested.',
+    'Bleeding or severe stomach pain: go to hospital now.', 'No cure exists, so stop the mosquitoes. Next, prevent them!'], 55, 384, 880, F_BODY, INK, 14);
+  button(RUN_END_RECT, 'CONTINUE TO STAGE 3', GREEN);
+}
+
+// ============================================================
+// STAGE 3
+// ============================================================
+function draw_zone3() {
+  top_bar(ZONE_SHORT[cur_zone].toUpperCase() + ' (' + (cur_zone + 1) + '/2)');
+  SCENE_BG[cur_zone]();
+  draw_scene_objects(cur_zone, i => !s3_clean.has(i));
+  const remaining = zone_real(cur_zone).filter(i => !s3_clean.has(i)).length;
+  ambient_mosquitoes(remaining * 2);
+  for (const i of s3_clean) if (SPOTS[i].zone === cur_zone) draw_spot_ring(i, GREEN);
+  draw_header_meter('s3');
+  fr(NAVY, [0, 640, WIDTH, 60]);
+  for (let i = 0; i < 3; i++) button(TOOL_RECTS[i], TOOLS[i], s3_tool === i ? ORANGE : BLUE);
+  const [d, t] = zone_progress('s3', cur_zone);
+  if (d === t) button(NEXT3_RECT, 'NEXT', GREEN);
+  for (let i = 0; i < 3; i++) if (TOOL_RECTS[i].has(mouse)) tooltip(TOOL_HELP[i], TOOL_RECTS[i]);
+  const over = hovered_spot();
+  if (over !== null) { const r = SPOTS[over].rect; sr(WHITE, r.inflate(8, 8), 3, 12); tooltip(SPOTS[over].name, r); }
+  show_toast();
+}
+function s3_event(e) {
+  if (e.type !== 'down') return;
+  const pos = e.pos, [d, t] = zone_progress('s3', cur_zone);
+  if (d === t && NEXT3_RECT.has(pos)) { if (cur_zone === 0) { cur_zone = 1; go_to('s3_brief'); } else go_to('pledge'); return; }
+  for (let i = 0; i < 3; i++) if (TOOL_RECTS[i].has(pos)) { s3_tool = i; set_toast(TOOLS[i] + ': ' + TOOL_HELP[i] + ' Now click a breeding place.', BLUE, 4); return; }
+  for (const i of zone_spots(cur_zone)) {
+    if (SPOTS[i].rect.has(pos)) {
+      const spot = SPOTS[i];
+      if (!spot.breeding) set_toast(spot.name + ' is already safe. ' + spot.why, ORANGE, 3.5);
+      else if (s3_clean.has(i)) set_toast('Already fixed.', GREEN, 1.5);
+      else if (s3_tool === null) set_toast('Choose a tool at the bottom first!', RED, 2);
+      else if (s3_tool === spot.tool) {
+        s3_clean.add(i); play('good'); set_toast('Fixed! ' + spot.fix, GREEN, 3.5);
+        const [dd, tt] = zone_progress('s3', cur_zone);
+        if (dd === tt) set_toast('All fixed here! Press NEXT.', GREEN, 5);
+      } else {
+        s3_mistakes++; play('bad');
+        set_toast('That tool does not suit the ' + spot.name.toLowerCase() + '. Check what each tool is for and try again.', RED, 3.5);
+      }
+      return;
+    }
+  }
+}
+function make_pledge_card() {
+  const w = 420, h = 340, card = newSurf(w, h);
+  onSurface(card, () => {
+    panel([0, 0, w, h], WHITE, GREEN, 20, 5, true);
+    fr(GREEN, [0, 0, w, 54], [20, 20, 0, 0]);
+    draw_text('MY DENGUE-FREE PLEDGE', w / 2, 27, F_BODY_B, WHITE, true);
+    draw_player(70, 196, 1.3, 1, 0);
+    let y = 72; const chosen = [...pledge_habits].sort((a, b) => a - b);
+    for (let k = 0; k < 3; k++) {
+      if (k < chosen.length) y = paragraph(HABITS[chosen[k]], 146, y, 250, F_SMALL, INK, 2) + 8;
+      else y = paragraph('(pick a habit)', 146, y, 250, F_SMALL, GREY, 2) + 8;
+    }
+    const day = pledge_day !== null ? FULL_DAYS[pledge_day] : '(pick a day)';
+    draw_text('Clean-up day: ' + day, 146, 262, F_BODY_B, GREEN);
+    draw_text('Break the breeding cycle!', w / 2, 314, F_SMALL, GREY, true);
+  });
+  return card;
+}
+function draw_pledge() {
+  top_bar('STAGE 3  |  MAKE IT A HABIT');
+  draw_text('Pick 3 habits', 40, 98, F_H2, NAVY);
+  for (let i = 0; i < HABITS.length; i++) button(HABIT_RECTS[i], HABITS[i], pledge_habits.has(i) ? GREEN : BLUE);
+  draw_text('Weekly clean-up day', 40, 484, F_H2, NAVY);
+  for (let i = 0; i < 7; i++) button(DAY_CHIPS[i], WEEKDAYS[i], pledge_day === i ? GREEN : BLUE);
+  g.drawImage(make_pledge_card(), 560, 120);
+  const ready = pledge_habits.size === 3 && pledge_day !== null;
+  button(PLEDGE_GO_RECT, ready ? 'SAVE MY PLEDGE' : 'Pick 3 habits and a day', ready ? GREEN : GREY);
+}
+function pledge_event(e) {
+  if (e.type !== 'down') return;
+  for (let i = 0; i < HABITS.length; i++) if (HABIT_RECTS[i].has(e.pos)) {
+    if (pledge_habits.has(i)) pledge_habits.delete(i); else if (pledge_habits.size < 3) pledge_habits.add(i);
+    return;
+  }
+  for (let i = 0; i < 7; i++) if (DAY_CHIPS[i].has(e.pos)) { pledge_day = i; return; }
+  if (PLEDGE_GO_RECT.has(e.pos) && pledge_habits.size === 3 && pledge_day !== null) { pledge_surface = make_pledge_card(); go_to('dress'); }
+}
+
+// ============================================================
+// STAGE 4
+// ============================================================
+function draw_dress() {
+  top_bar('STAGE 4  |  PROTECT YOURSELF');
+  const seconds = performance.now() / 1000;
+  fr([250, 240, 225], [0, 80, 570, 620]); fr([205, 170, 130], [0, 560, 570, 140]);
+  box(SKY, [40, 130, 150, 170], 6, 4);
+  if (dress_on.has(2)) {
+    for (let gx = 46; gx < 190; gx += 12) ln(GREY, [gx, 134], [gx, 296], 1);
+    for (let gy = 138; gy < 300; gy += 12) ln(GREY, [44, gy], [186, gy], 1);
+    draw_text('NET', 115, 215, F_TINY, GREEN, true);
+  }
+  box([220, 140, 150], [30, 500, 230, 56], 8); box(WHITE, [40, 486, 70, 26], 10);
+  fr(BROWN, [30, 556, 12, 24]); fr(BROWN, [248, 556, 12, 24]);
+  if (dress_on.has(3)) {
+    for (const ex of [30, 80, 130, 180, 230, 260]) ln(GREY, [145, 400], [ex, 560], 1);
+    ln(GREY, [30, 560], [260, 560], 1);
+    draw_text('BED NET', 145, 440, F_TINY, GREEN, true);
+  }
+  const sleeves = dress_on.has(0) ? 'long' : 'short', legs = dress_on.has(1) ? 'socks' : 'shorts';
+  fe([180, 140, 100], [350, 545, 110, 18]);
+  draw_player(400, 400, 2.0, 1, 0, sleeves, legs);
+  draw_mosquito(420 + Math.sin(seconds * 2) * 110, 528 + Math.sin(seconds * 6) * 8, 1.3, seconds);
+  paragraph('Mosquitoes fly low and bite legs and feet.', 30, 600, 520, F_SMALL, NAVY);
+  draw_text('What would help?', 590, 90, F_BODY_B, NAVY);
+  for (let i = 0; i < DRESS_ITEMS.length; i++) {
+    let label = DRESS_ITEMS[i][0], fill;
+    if (dress_on.has(i)) { fill = GREEN; label += '  (ON)'; } else if (dress_wrong.has(i)) fill = RED; else fill = BLUE;
+    button(DRESS_RECTS[i], label, fill);
+  }
+  if (dress_msg !== '') {
+    panel([590, 470, 380, 134], dress_msg_colour === GREEN ? PALE_GREEN : PALE_RED, dress_msg_colour, 14, 3);
+    paragraph(dress_msg, 606, 482, 350, F_BUL, INK, 2);
+  }
+  if (dress_on.size === 4) button(DRESS_NEXT_RECT, 'NEXT: FACT FILES', GREEN);
+}
+function dress_event(e) {
+  if (e.type !== 'down') return;
+  if (dress_on.size === 4 && DRESS_NEXT_RECT.has(e.pos)) { go_to('myth'); return; }
+  for (let i = 0; i < DRESS_ITEMS.length; i++) {
+    if (DRESS_RECTS[i].has(e.pos) && !dress_on.has(i)) {
+      if (DRESS_ITEMS[i][1]) {
+        dress_on.add(i); play('good'); dress_msg = DRESS_ITEMS[i][2]; dress_msg_colour = GREEN;
+        if (dress_on.size === 4) dress_msg = 'All protected! Full sleeves, long socks and nets work best together, especially in the daytime.';
+      } else { dress_wrong.add(i); play('bad'); dress_mistakes++; dress_msg = DRESS_ITEMS[i][2]; dress_msg_colour = RED; }
+      return;
+    }
+  }
+}
+function draw_myth() {
+  const seconds = performance.now() / 1000;
+  top_bar('STAGE 4  |  TRUE OR FALSE');
+  const counter = (myth_index + 1) + ' / ' + MYTHS.length;
+  draw_text(counter, 970 - textW(counter, F_H2), 24, F_H2, WHITE);
+  draw_player(66, 300, 1.4, 1, 0);
+  draw_mosquito(930, 230 + Math.sin(seconds * 3) * 8, 1.5, seconds);
+  panel([130, 110, 740, 240]);
+  const [statement, is_fact, why] = MYTHS[myth_index];
+  paragraph(statement, 160, 140, 680, F_H1, NAVY, 8);
+  draw_text('Myth or fact?', 160, 300, F_BODY, GREY);
+  let mf_ = RED, ff_ = GREEN;
+  if (myth_answered) {
+    mf_ = is_fact === false ? GREEN : (myth_choice !== false ? [200, 205, 212] : RED);
+    ff_ = is_fact === true ? GREEN : (myth_choice !== true ? [200, 205, 212] : RED);
+  }
+  button(MYTH_RECT, 'MYTH', mf_, WHITE, F_H2); button(FACT_RECT, 'FACT', ff_, WHITE, F_H2);
+  if (myth_answered) {
+    panel([130, 476, 740, 100], myth_ok ? PALE_GREEN : PALE_RED, myth_ok ? GREEN : RED, 14, 3);
+    paragraph((myth_ok ? 'Correct! ' : 'Not quite. ') + why, 154, 494, 690, F_BODY, INK, 4);
+    button(MYTH_NEXT_RECT, myth_index < MYTHS.length - 1 ? 'NEXT' : 'QUIZ', GREEN);
+  }
+}
+function myth_event(e) {
+  if (e.type !== 'down') return;
+  if (myth_answered) {
+    if (MYTH_NEXT_RECT.has(e.pos)) { myth_answered = false; if (myth_index >= MYTHS.length - 1) go_to('quiz'); else myth_index++; }
+    return;
+  }
+  for (const [r, says] of [[MYTH_RECT, false], [FACT_RECT, true]]) {
+    if (r.has(e.pos)) {
+      myth_choice = says; myth_answered = true; myth_ok = (says === MYTHS[myth_index][1]);
+      if (myth_ok) { myth_score++; play('good'); } else play('bad');
+    }
+  }
+}
+function draw_quiz() {
+  top_bar('STAGE 4  |  DENGUE QUIZ');
+  const counter = 'Question ' + (quiz_index + 1) + ' / ' + QUIZ.length + '    Score ' + quiz_score;
+  draw_text(counter, 970 - textW(counter, F_BODY), 26, F_BODY, WHITE);
+  const [question, options, correct] = QUIZ[quiz_index];
+  fr([225, 230, 235], [70, 96, 860, 12], 6); fr(GREEN, [70, 96, Math.floor(860 * quiz_index / QUIZ.length), 12], 6);
+  panel([50, 118, 900, 104], WHITE, SKY);
+  paragraph(question, 74, 134, 850, F_H2, NAVY, 4);
+  for (let i = 0; i < 3; i++) {
+    let fill;
+    if (quiz_solved && i === correct) fill = GREEN; else if (quiz_tried.has(i)) fill = RED; else if (quiz_solved) fill = [190, 200, 210]; else fill = BLUE;
+    button(QUIZ_RECTS[i], 'ABC'[i] + '.  ' + options[i][0], fill);
+  }
+  if (quiz_msg !== '') {
+    const good = quiz_msg_colour === GREEN;
+    panel([70, 462, 860, 134], good ? PALE_GREEN : PALE_RED, quiz_msg_colour, 14, 3);
+    draw_text(good ? 'CORRECT!' : 'NOT QUITE', 90, 470, F_BODY_B, quiz_msg_colour);
+    let shown = quiz_msg;
+    for (const p of ['Not quite. ', 'Yes! ']) if (shown.startsWith(p)) shown = shown.slice(p.length);
+    paragraph(shown, 90, 504, 820, F_BUL, INK, 2);
+    if (!good) { fr(RED, [760, 468, 150, 34], 10); draw_text('TRY AGAIN!', 835, 485, F_BODY_B, WHITE, true); }
+  }
+  if (quiz_solved) button(QUIZ_NEXT_RECT, quiz_index < QUIZ.length - 1 ? 'NEXT' : 'SEE RESULTS', GREEN);
+}
+function quiz_event(e) {
+  if (e.type !== 'down') return;
+  const [question, options, correct] = QUIZ[quiz_index];
+  if (quiz_solved) {
+    if (QUIZ_NEXT_RECT.has(e.pos)) {
+      quiz_index++; quiz_tried = new Set(); quiz_solved = false; quiz_first_try = true; quiz_msg = '';
+      if (quiz_index >= QUIZ.length) { quiz_index = QUIZ.length - 1; go_to('results'); }
+    }
+    return;
+  }
+  for (let i = 0; i < 3; i++) {
+    if (QUIZ_RECTS[i].has(e.pos) && !quiz_tried.has(i)) {
+      quiz_msg = options[i][1];
+      if (i === correct) { play('good'); quiz_solved = true; quiz_msg_colour = GREEN; if (quiz_first_try) quiz_score++; }
+      else { play('bad'); quiz_tried.add(i); quiz_first_try = false; quiz_msg_colour = RED; }
+      return;
+    }
+  }
+}
+function draw_results() {
+  top_bar('RESULTS'); panel([30, 96, 490, 520]);
+  let stars, comment;
+  if (quiz_score >= 6) { stars = 3; comment = 'Expert!'; } else if (quiz_score >= 4) { stars = 2; comment = 'Great work!'; } else { stars = 1; comment = 'Good start!'; }
+  for (let i = 0; i < 3; i++) draw_star(90 + i * 66, 148, 28, i < stars ? YELLOW : [220, 226, 232]);
+  draw_text(comment, 300, 134, F_H2, GREEN);
+  const rows = ['Places found: ' + real_found_count() + ' / ' + REAL_SPOTS.length,
+    'Run: nutrition ' + nutrition + ', cards ' + cards_got.size + ' / ' + DECK_SIZE,
+    'Clean-up: ' + s3_clean.size + ' / ' + REAL_SPOTS.length + ' fixed',
+    'Protect yourself: 4 / 4 chosen',
+    'True or false: ' + myth_score + ' / ' + MYTHS.length];
+  rows.forEach((r, i) => draw_text(r, 56, 200 + i * 40, F_BODY, NAVY));
+  draw_text('Quiz: ' + quiz_score + ' / ' + QUIZ.length, 56, 400, F_H2, PURPLE);
+  bullets(['Empty, scrub and cover stored water.', 'Dress for the daytime.', 'Keep your weekly clean-up day.'], 56, 470, 440, F_BUL, INK, 12);
+  if (pledge_surface !== null) { g.drawImage(pledge_surface, 540, 110); draw_text('Your pledge', 750, 472, F_SMALL, GREY, true); }
+  button(AGAIN_RECT, 'PLAY AGAIN', GREEN);
+}
+
+// ============================================================
+// EVENTS AND DRAWING FOR EVERY STATE
+// ============================================================
+function handle_event(e) {
+  const down = e.type === 'down';
+  switch (state) {
+    case 'menu':
+      if (down) { if (PLAY_RECT.has(e.pos)) { reset_game(); go_to('s1_intro'); } else if (CREDITS_RECT.has(e.pos)) go_to('credits'); }
+      break;
+    case 'credits': if (down && MENU_BACK_RECT.has(e.pos)) go_to('menu'); if (e.type === 'key' && e.code === 'Escape') go_to('menu'); break;
+    case 's1_intro': if (down && GO_RECT.has(e.pos)) { cur_zone = 0; go_to('s1_brief'); } break;
+    case 's1_brief': if (down && GO_RECT.move(0, 20).has(e.pos)) go_to('zone1'); break;
+    case 's3_brief': if (down && GO_RECT.move(0, 20).has(e.pos)) go_to('zone3'); break;
+    case 'zone1': s1_event(e); break;
+    case 'insight': if (down && GO_RECT.move(0, 36).has(e.pos)) go_to('nut_intro'); break;
+    case 'nut_intro': if (down && NUT_GO_RECT.has(e.pos)) start_run(); break;
+    case 'run': run_event(e); break;
+    case 'boss_intro': if (down && BOSS_GO_RECT.has(e.pos)) start_boss_wave(1); break;
+    case 'boss': boss_event(e); break;
+    case 'boss_mid': if (down && BOSS_GO_RECT.has(e.pos)) go_to('run_end'); break;
+    case 'run_end': if (down && RUN_END_RECT.has(e.pos)) { cur_zone = 0; go_to('s3_brief'); } break;
+    case 'zone3': s3_event(e); break;
+    case 'pledge': pledge_event(e); break;
+    case 'dress': dress_event(e); break;
+    case 'myth': myth_event(e); break;
+    case 'quiz': quiz_event(e); break;
+    case 'results': if (down && AGAIN_RECT.has(e.pos)) { reset_game(); go_to('menu'); } break;
+  }
+}
+function draw_current() {
+  switch (state) {
+    case 'menu': draw_menu(); break;
+    case 'credits': draw_credits(); break;
+    case 's1_intro': draw_s1_intro(); break;
+    case 's1_brief': draw_brief('s1'); break;
+    case 's3_brief': draw_brief('s3'); break;
+    case 'zone1': draw_zone1(); break;
+    case 'insight': draw_insight(); break;
+    case 'nut_intro': draw_nut_intro(); break;
+    case 'run': update_run(); if (state === 'run') draw_run(); break;
+    case 'boss_intro': draw_boss_intro(); break;
+    case 'boss': update_boss(); draw_boss(); break;
+    case 'boss_mid': draw_boss_mid(); break;
+    case 'run_end': draw_run_end(); break;
+    case 'zone3': draw_zone3(); break;
+    case 'pledge': draw_pledge(); break;
+    case 'dress': draw_dress(); break;
+    case 'myth': draw_myth(); break;
+    case 'quiz': draw_quiz(); break;
+    case 'results': draw_results(); break;
+  }
+}
+function draw_fade() {
+  if (fade_t > 0) { fade_t = Math.max(0, fade_t - dt); fr([0, 0, 0, Math.floor(255 * fade_t / 0.3)], [0, 0, WIDTH, HEIGHT]); }
+}
+
+// ---------------- Input ----------------
+function canvasPos(ev) {
+  const r = cv.getBoundingClientRect();
+  return [(ev.clientX - r.left) * WIDTH / r.width, (ev.clientY - r.top) * HEIGHT / r.height];
+}
+cv.addEventListener('pointermove', ev => { mouse = canvasPos(ev); });
+cv.addEventListener('pointerdown', ev => {
+  initAudio(); cv.focus();
+  if (ev.button !== 0 && ev.pointerType === 'mouse') return;
+  mouse = canvasPos(ev); play('click');
+  handle_event({ type: 'down', pos: mouse });
+  ev.preventDefault();
+});
+cv.addEventListener('pointerleave', () => { mouse = [-1, -1]; });
+window.addEventListener('keydown', ev => {
+  initAudio();
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(ev.code)) ev.preventDefault();
+  if (!ev.repeat) { keys.add(ev.code); handle_event({ type: 'key', code: ev.code }); }
+});
+window.addEventListener('keyup', ev => { keys.delete(ev.code); });
+window.addEventListener('blur', () => keys.clear());
+
+// ---------------- Main loop ----------------
+let lastT = performance.now();
+function frame(now) {
+  dt = Math.min(0.05, (now - lastT) / 1000); lastT = now;
+  g = mainCtx;
+  draw_current(); draw_fade();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
